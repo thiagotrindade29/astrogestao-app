@@ -21,7 +21,7 @@
     <string name="login_tab_sign_up">Criar Conta</string>
     <string name="login_divider_or">ou</string>
     <string name="login_footer_note">Por segurança, o acesso inicia nesta tela e encerra após 1 hora sem atividade.</string>
-    <string name="session_expired_inactivity">Sessão encerrada após 1 hora de inatividade. Entre novamente para continuar.</string>
+    <string name="session_expired_inactivity">App bloqueado após 1 hora sem uso. Entre novamente para continuar.</string>
 
     <!-- Navegação -->
     <string name="nav_home">Início</string>

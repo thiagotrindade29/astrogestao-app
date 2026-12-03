@@ -286,11 +286,13 @@ private fun AuthenticatedAstroContent(
         }
     }
 
+    // Inatividade só bloqueia a tela, como ao abrir o app. Não chama signOut: o token
+    // do Firebase precisa continuar no aparelho para o lembrete semanal de estoque.
     LaunchedEffect(viewModel) {
         while (true) {
             delay(15_000L)
             if (app.isSessionTimedOut()) {
-                onSignOut(timeoutNotice)
+                app.lockSession(notice = timeoutNotice)
                 break
             }
         }
@@ -300,7 +302,7 @@ private fun AuthenticatedAstroContent(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 if (app.isSessionTimedOut()) {
-                    onSignOut(timeoutNotice)
+                    app.lockSession(notice = timeoutNotice)
                 } else {
                     app.recordUserActivity()
                 }
