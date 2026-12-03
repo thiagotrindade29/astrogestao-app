@@ -66,7 +66,9 @@ data class PosMarketState(
     val unmatchedScannedCode: String? = null,
     val unmatchedScaleInfo: ParsedScaleBarcode? = null,
     val pendingScaleMatch: PendingScaleMatch? = null,
-    val lastRemovedItem: PosCartItem? = null
+    val lastRemovedItem: PosCartItem? = null,
+    /** true enquanto a compra está sendo gravada; bloqueia um segundo toque em Finalizar. */
+    val isFinalizing: Boolean = false
 ) {
     val totalAmount: Double
         get() = cartItems.sumOf { it.subtotal }

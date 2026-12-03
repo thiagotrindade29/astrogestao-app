@@ -1118,7 +1118,7 @@ class AstroViewModel(
     ) {
         val ready = activeReadyState() ?: return
         val current = _posState.value
-        if (current.cartItems.isEmpty()) return
+        if (current.cartItems.isEmpty() || current.isFinalizing) return
 
         val trimmedNfce = nfceInput.trim()
         val cleanKey = SefazPortals.extractAccessKey(trimmedNfce).orEmpty()
@@ -1130,6 +1130,10 @@ class AstroViewModel(
 
         val finalStore = (storeNameOverride ?: current.storeName).trim().ifBlank { "Supermercado" }
         val finalNotes = (notesOverride ?: current.notes).trim()
+
+        // Marca antes de lançar a corrotina: o segundo toque chega na mesma thread
+        // e já encontra a compra em andamento.
+        _posState.value = current.copy(isFinalizing = true)
 
         viewModelScope.launch {
             repository.finalizeMarketPosCheckout(
@@ -1166,7 +1170,10 @@ class AstroViewModel(
                         }
                     )
                 },
-                onFailure = { emitResultError(it, "Falha ao finalizar compra.") }
+                onFailure = {
+                    _posState.value = _posState.value.copy(isFinalizing = false)
+                    emitResultError(it, "Falha ao finalizar compra.")
+                }
             )
         }
     }
