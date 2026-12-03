@@ -129,18 +129,27 @@ jobs:
           print("Firebase google-services.json validado com sucesso (project_info e client presentes).")
           PY
 
-      - name: Prepare signing keystore
+      - name: Prepare signing keystores
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
           set +x
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > debug.keystore
-          elif [ -f debug.keystore.base64 ]; then
-            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
-          elif [ ! -f debug.keystore ]; then
+          # Chave fixa de release: sem ela, cada build sai com assinatura diferente
+          # e o Android recusa instalar a versão nova por cima da anterior.
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > release.keystore
+            echo "Chave de release carregada dos secrets."
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "::error::Secrets ANDROID_KEYSTORE_BASE64 e ANDROID_KEYSTORE_PASSWORD ausentes. Uma tag v* nao pode ser publicada sem a chave fixa de release."
+            exit 1
+          else
+            echo "::warning::Sem chave de release nos secrets; o APK release deste build sera assinado com a chave de debug temporaria."
+          fi
+          # Chave de debug (APK debug e builds sem secrets)
+          if [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -161,7 +170,28 @@ jobs:
         run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Build Debug and Release APKs
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Verify release signing certificate
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          # Impressão digital pública da chave de release (D:\astrogestao-chaves no PC de quem a gerou).
+          EXPECTED_CERT_SHA256: 03d3561c219fa10c7f0105cc53c422145a7b8e897cebb9355ce1a725c9f36a3e
+        run: |
+          set -euo pipefail
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          ACTUAL="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk \
+            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          if [ "$ACTUAL" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::APK release assinado com certificado inesperado ($ACTUAL). Confira os secrets ANDROID_KEYSTORE_*."
+            exit 1
+          fi
+          echo "Certificado de release confere: $ACTUAL"
 
       - name: Package APK artifacts
         run: |
@@ -180,7 +210,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          # Só o APK release: o debug é assinado com uma chave temporária a cada build
+          # e não serve para atualizar o app instalado.
           files: |
             dist/AstroGestao-release.apk
-            dist/AstroGestao-debug.apk
           generate_release_notes: true

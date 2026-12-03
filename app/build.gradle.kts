@@ -11,6 +11,12 @@ val robolectricSdkDeps by configurations.creating {
 
 val robolectricDepsDir = layout.buildDirectory.dir("robolectric-deps")
 
+val releaseKeystoreFile: File = System.getenv("ANDROID_KEYSTORE_PATH")
+    ?.takeIf { it.isNotBlank() }
+    ?.let { file(it) }
+    ?: rootProject.file("release.keystore")
+val releaseStorePassword: String? = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+
 val prepareRobolectricDeps by tasks.registering(Copy::class) {
     from(robolectricSdkDeps)
     into(robolectricDepsDir)
@@ -43,6 +49,17 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        // Chave fixa de release: o CI grava release.keystore a partir do secret
+        // ANDROID_KEYSTORE_BASE64 e passa as senhas por variáveis de ambiente.
+        // Localmente, também dá para apontar ANDROID_KEYSTORE_PATH para a .jks.
+        if (releaseKeystoreFile.exists() && !releaseStorePassword.isNullOrBlank()) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseStorePassword
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "astrogestao"
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: releaseStorePassword
+            }
+        }
     }
 
     buildTypes {
@@ -53,7 +70,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            // Sem a chave de release (build local sem secrets), assina com a de debug.
+            // O workflow impede que uma tag v* seja publicada nesse caso.
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
         debug {
             signingConfig = signingConfigs.getByName("debugConfig")
