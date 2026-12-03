@@ -22,6 +22,7 @@ import com.example.data.nfce.SefazPortals
 import com.example.data.remote.AppVersionConfigDoc
 import com.example.data.remote.FirestoreAstroRepository
 import com.example.data.remote.HouseholdDoc
+import com.example.data.remote.PendingReplacement
 import com.example.data.remote.unwrapFirestoreException
 import com.example.data.repository.PosCheckoutEntry
 import com.example.data.repository.ProductMatcher
@@ -349,12 +350,38 @@ class AstroViewModel(
         viewModelScope.launch {
             cloudDataState.collect { state ->
                 if (state is CloudDataState.Ready) {
+                    resumePendingDataReplacementIfNeeded()
                     val sig = "${state.household.docId}:${state.household.memberUids.sorted().joinToString(",")}"
                     if (sig != lastSyncedSignature && state.household.memberUids.size > 1) {
                         lastSyncedSignature = sig
                         repository.syncMemberUidsAcrossHousehold(state.household)
                     }
                 }
+            }
+        }
+    }
+
+    private var isResumingDataReplacement = false
+
+    /** Termina uma restauração ou carga de catálogo que parou no meio (sem internet, app fechado). */
+    private fun resumePendingDataReplacementIfNeeded() {
+        if (isResumingDataReplacement || !repository.hasPendingDataReplacement()) return
+        isResumingDataReplacement = true
+        viewModelScope.launch {
+            try {
+                repository.resumePendingDataReplacement().onSuccess { phase ->
+                    when (phase) {
+                        PendingReplacement.Phase.WRITING -> _snackbarMessages.tryEmit(
+                            "A última restauração não terminou e foi desfeita. Os dados da casa voltaram ao que eram antes."
+                        )
+                        PendingReplacement.Phase.DELETING -> _snackbarMessages.tryEmit(
+                            "A última restauração foi concluída."
+                        )
+                        null -> Unit
+                    }
+                }
+            } finally {
+                isResumingDataReplacement = false
             }
         }
     }
@@ -1286,6 +1313,11 @@ class AstroViewModel(
 
     fun loadSampleCatalog() {
         val ready = activeReadyState() ?: return
+        val hasRealData = ready.products.isNotEmpty() || ready.movements.isNotEmpty() || ready.checkouts.isNotEmpty()
+        if (hasRealData && (currentUserId.isBlank() || ready.household.ownerUid != currentUserId)) {
+            _snackbarMessages.tryEmit("Só o dono da casa pode trocar os dados atuais pelo catálogo de exemplo.")
+            return
+        }
         viewModelScope.launch {
             repository.loadSampleCatalog(ready.household, userName).fold(
                 onSuccess = {

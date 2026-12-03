@@ -149,7 +149,12 @@ fun MoreScreen(
     if (showSampleOverwriteConfirm) {
         ConfirmationDialog(
             title = stringResource(R.string.confirm_sample_title),
-            message = stringResource(R.string.confirm_sample_body),
+            message = stringResource(
+                R.string.confirm_sample_body,
+                uiState.products.size,
+                uiState.movements.size,
+                uiState.checkouts.size
+            ),
             confirmLabel = stringResource(R.string.action_replace),
             onConfirm = {
                 showSampleOverwriteConfirm = false
@@ -162,7 +167,12 @@ fun MoreScreen(
     pendingRestoreUri?.let { uri ->
         ConfirmationDialog(
             title = stringResource(R.string.confirm_restore_title),
-            message = stringResource(R.string.confirm_restore_body),
+            message = stringResource(
+                R.string.confirm_restore_body,
+                uiState.products.size,
+                uiState.movements.size,
+                uiState.checkouts.size
+            ),
             confirmLabel = stringResource(R.string.action_replace),
             onConfirm = {
                 pendingRestoreUri = null
@@ -285,9 +295,13 @@ fun MoreScreen(
                 onCheckAppUpdate = onCheckAppUpdate,
                 onOpenAppUpdateUrl = onOpenAppUpdateUrl,
                 onRequestSampleCatalog = {
-                    if (uiState.products.isNotEmpty() || uiState.movements.isNotEmpty()) {
+                    val hasRealData = uiState.products.isNotEmpty() ||
+                        uiState.movements.isNotEmpty() ||
+                        uiState.checkouts.isNotEmpty()
+                    if (hasRealData && uiState.isHouseholdOwner) {
                         showSampleOverwriteConfirm = true
                     } else {
+                        // Casa vazia carrega direto; morador que não é dono recebe o aviso da ViewModel.
                         onLoadSampleCatalog()
                     }
                 },
