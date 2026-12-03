@@ -2,6 +2,16 @@
 
 Todas as versões relevantes do aplicativo são registradas aqui utilizando **Versionamento Semântico (`MAJOR.MINOR.PATCH`)** alinhado ao `versionName` e `versionCode` em `app/build.gradle.kts` e às tags `v*` do GitHub Actions.
 
+## [1.1.1] (Build 3)
+### Corrigido
+- **Entrada em casa compartilhada exige o código de convite**: antes, uma conta que soubesse o identificador da casa conseguia entrar sem convite. Agora o app grava o código usado no perfil (`joinInviteCode`) no mesmo lote da entrada, e as regras do Firestore o comparam com o código atual da casa.
+- **Morador removido perde o acesso na hora**: as regras passaram a consultar a lista de moradores no documento da casa, em vez da cópia em cada produto, movimentação ou compra. Antes, quem era removido de uma casa de duas pessoas continuava lendo e apagando os dados.
+- **Novo código de convite ao remover morador**: quando o dono remove alguém conectado, o app gera um código novo, e o código antigo deixa de servir para entrar.
+- **Quem entra vê os dados imediatamente**: as consultas não filtram mais por `memberUids`, então o novo morador não precisa esperar outro morador abrir o app.
+
+### Atenção
+- Esta versão depende das regras do Firestore publicadas em 03/12/2026. Versões anteriores do app continuam lendo os dados, mas não conseguem entrar em uma casa pelo convite.
+
 ## [1.1.0] (Build 2)
 ### Adicionado
 - **Categoria de Consumo Único (`singleConsumption`)**: novo tipo de categoria (incluindo o setor padrão *Consumo Único* e chave configurável em qualquer categoria) para lanches e itens consumidos na hora ou em poucos dias.
