@@ -976,11 +976,15 @@ class FirestoreAstroRepository(
         }
     }
 
+    /**
+     * Apaga o produto e seus códigos vinculados. As movimentações ficam: elas guardam
+     * nome e unidade do produto no momento do registro e alimentam o histórico e os
+     * relatórios financeiros, que não podem mudar porque um produto saiu do catálogo.
+     */
     suspend fun deleteProduct(
         household: HouseholdDoc,
         productId: Long,
-        existingAliases: List<ProductAliasEntity>,
-        existingMovements: List<StockMovementEntity>
+        existingAliases: List<ProductAliasEntity>
     ): Result<Unit> {
         val hhRef = db.collection("households").document(household.docId)
         val path = "${hhRef.path}/products/$productId"
@@ -993,11 +997,6 @@ class FirestoreAstroRepository(
             existingAliases.filter { it.productId == productId }.forEach { alias ->
                 ops.add { batch ->
                     batch.delete(hhRef.collection("productAliases").document(alias.id.toString()))
-                }
-            }
-            existingMovements.filter { it.productId == productId }.forEach { mv ->
-                ops.add { batch ->
-                    batch.delete(hhRef.collection("stockMovements").document(mv.id.toString()))
                 }
             }
             commitChunkedOps(ops)
@@ -2365,7 +2364,12 @@ class FirestoreAstroRepository(
             var moveCount = 0
             for (i in 0 until movementsJson.length()) {
                 val obj = movementsJson.getJSONObject(i)
-                val mappedProdId = productIdMap[obj.optLong("productId", 0L)] ?: continue
+                // Movimentação de produto já excluído não tem par no mapa; mantém o id
+                // original para o histórico sobreviver à restauração.
+                val originalProdId = obj.optLong("productId", 0L)
+                val mappedProdId = productIdMap[originalProdId]
+                    ?: originalProdId.takeIf { it >= 1L }
+                    ?: continue
                 val typeName = obj.optString("type", MovementType.ENTRADA.name)
                 val type = MovementType.entries.firstOrNull { it.name == typeName } ?: MovementType.ENTRADA
                 val mvId = nextLocalId()
