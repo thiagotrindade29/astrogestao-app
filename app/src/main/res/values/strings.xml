@@ -137,14 +137,14 @@
     <string name="confirm_delete_product">Excluir "%1$s"? As movimentações já registradas continuam no histórico e nos relatórios.</string>
     <string name="confirm_delete_category">Excluir a categoria "%1$s"? Os produtos vinculados ficarão sem categoria.</string>
     <string name="confirm_sample_title">Substituir dados pelo catálogo de exemplo?</string>
-    <string name="confirm_sample_body">Você já possui itens ou movimentações salvas. Carregar o catálogo de exemplo apagará os produtos, categorias e históricos atuais.</string>
+    <string name="confirm_sample_body">Isto apaga %1$d produto(s), %2$d movimentação(ões) e %3$d compra(s) da casa, para todos os moradores, e coloca o catálogo de exemplo no lugar. Exporte um backup antes se quiser guardar os dados atuais.</string>
     <string name="action_replace">Substituir</string>
     <string name="section_backup_beta">Backup, Versão e Feedback</string>
     <string name="action_export_backup">Exportar Backup (.json)</string>
     <string name="action_restore_backup">Restaurar Backup (.json)</string>
     <string name="action_share_diagnostics">Enviar Diagnóstico / Feedback</string>
     <string name="confirm_restore_title">Restaurar backup?</string>
-    <string name="confirm_restore_body">A restauração substituirá as categorias, produtos e movimentações atuais pelos dados do arquivo selecionado.</string>
+    <string name="confirm_restore_body">A restauração apaga %1$d produto(s), %2$d movimentação(ões) e %3$d compra(s) da casa, para todos os moradores, e coloca no lugar os dados do arquivo selecionado. Se a conexão cair no meio, o app desfaz ou conclui a troca quando voltar.</string>
     <string name="error_required">Campo obrigatório</string>
     <string name="error_invalid_number">Informe um valor numérico válido</string>
 

@@ -32,12 +32,14 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.WriteBatch
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
@@ -47,12 +49,15 @@ import kotlin.math.abs
 
 class FirestoreAstroRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val replacementJournal: ReplacementJournalStore = InMemoryReplacementJournalStore()
 ) {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        ),
+        Firebase.auth,
+        FileReplacementJournalStore(context)
     )
 
     companion object {
@@ -60,6 +65,8 @@ class FirestoreAstroRepository(
         private val inviteRandom = SecureRandom()
         private const val INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         private const val BACKUP_FORMAT_VERSION = 1
+        private val REPLACEABLE_COLLECTIONS =
+            listOf("marketCheckouts", "productAliases", "stockMovements", "products", "categories")
 
         fun nextLocalId(): Long {
             val suffix = idCounter.getAndIncrement() % 1000L
@@ -107,6 +114,111 @@ class FirestoreAstroRepository(
             batch.commit().await()
         }
     }
+
+    private suspend fun collectReplaceableDocPaths(household: HouseholdDoc): List<String> {
+        val hhRef = db.collection("households").document(household.docId)
+        return REPLACEABLE_COLLECTIONS.flatMap { col ->
+            hhRef.collection(col).get().await().documents.map { it.reference.path }
+        }
+    }
+
+    /**
+     * Troca todos os dados da casa em duas fases registradas no diário do aparelho:
+     * primeiro grava os dados novos, depois apaga os antigos. Se a gravação falhar,
+     * desfaz o que entrou e a casa fica como estava. Se a remoção dos antigos falhar,
+     * os dados novos ficam e a remoção é retomada por [resumePendingDataReplacement].
+     */
+    private suspend fun replaceHouseholdData(
+        household: HouseholdDoc,
+        oldPaths: List<String>,
+        writeOps: List<(WriteBatch) -> Unit>
+    ) {
+        resumePendingDataReplacement().getOrThrow()
+
+        val writing = PendingReplacement(
+            householdId = household.docId,
+            phase = PendingReplacement.Phase.WRITING,
+            oldPaths = oldPaths,
+            previousNextProductSeq = household.nextProductSeq
+        )
+        withContext(Dispatchers.IO) { replacementJournal.save(writing) }
+        try {
+            commitChunkedOps(writeOps)
+        } catch (e: CancellationException) {
+            // O diário fica em WRITING; a próxima abertura do app desfaz a gravação parcial.
+            throw e
+        } catch (e: Exception) {
+            val rolledBack = runCatching { rollbackReplacement(writing) }.isSuccess
+            if (rolledBack) withContext(Dispatchers.IO) { replacementJournal.clear() }
+            throw e
+        }
+
+        withContext(Dispatchers.IO) {
+            replacementJournal.save(writing.copy(phase = PendingReplacement.Phase.DELETING))
+        }
+        try {
+            deleteDocsByPath(oldPaths)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw DataReplacementIncompleteException(e)
+        }
+        withContext(Dispatchers.IO) { replacementJournal.clear() }
+    }
+
+    /** Apaga os documentos que não existiam antes da troca e devolve o contador de códigos. */
+    private suspend fun rollbackReplacement(entry: PendingReplacement) {
+        val hhRef = db.collection("households").document(entry.householdId)
+        val keep = entry.oldPaths.toHashSet()
+        val ops = mutableListOf<(WriteBatch) -> Unit>()
+        for (col in REPLACEABLE_COLLECTIONS) {
+            hhRef.collection(col).get().await().documents
+                .filter { it.reference.path !in keep }
+                .forEach { doc -> ops.add { batch -> batch.delete(doc.reference) } }
+        }
+        ops.add { batch ->
+            batch.update(
+                hhRef,
+                mapOf(
+                    "nextProductSeq" to entry.previousNextProductSeq.coerceIn(1L, 10_000_000L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }
+        commitChunkedOps(ops)
+    }
+
+    private suspend fun deleteDocsByPath(paths: List<String>) {
+        commitChunkedOps(paths.map { path -> { batch: WriteBatch -> batch.delete(db.document(path)); Unit } })
+    }
+
+    /**
+     * Conclui uma troca de dados que parou no meio (ver [PendingReplacement]).
+     * Devolve a fase que estava pendente, ou null se não havia nada.
+     */
+    suspend fun resumePendingDataReplacement(): Result<PendingReplacement.Phase?> {
+        val entry = withContext(Dispatchers.IO) { replacementJournal.load() }
+            ?: return Result.success(null)
+        return try {
+            requireUserId()
+            when (entry.phase) {
+                PendingReplacement.Phase.WRITING -> rollbackReplacement(entry)
+                PendingReplacement.Phase.DELETING -> deleteDocsByPath(entry.oldPaths)
+            }
+            withContext(Dispatchers.IO) { replacementJournal.clear() }
+            Result.success(entry.phase)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Sem acesso à casa (usuário saiu ou casa apagada): não há o que concluir.
+            if (WorkspaceRecoveryPolicy.canReplaceActiveHousehold(e)) {
+                withContext(Dispatchers.IO) { replacementJournal.clear() }
+            }
+            Result.failure(e)
+        }
+    }
+
+    fun hasPendingDataReplacement(): Boolean = replacementJournal.hasPending()
 
     private suspend fun allocateProductSequences(
         household: HouseholdDoc,
@@ -1950,17 +2062,8 @@ class FirestoreAstroRepository(
             requireUserId()
             val cleanAuthor = authorName.trim().ifBlank { "Morador" }.take(100)
             val ops = mutableListOf<(WriteBatch) -> Unit>()
-            val deleteOps = mutableListOf<(WriteBatch) -> Unit>()
-
-            // Coleta documentos antigos para remover apenas após gravar os novos (operação segura)
-            for (col in listOf("marketCheckouts", "productAliases", "stockMovements", "products", "categories")) {
-                val existingSnap = hhRef.collection(col)
-                    .get()
-                    .await()
-                existingSnap.documents.forEach { doc ->
-                    deleteOps.add { batch -> batch.delete(doc.reference) }
-                }
-            }
+            // Documentos antigos: só são removidos depois que os novos estiverem gravados.
+            val oldPaths = collectReplaceableDocPaths(household)
 
             val despensaId = nextLocalId()
             val geladeiraId = nextLocalId()
@@ -2116,8 +2219,7 @@ class FirestoreAstroRepository(
                     )
                 )
             }
-            ops.addAll(deleteOps)
-            commitChunkedOps(ops)
+            replaceHouseholdData(household, oldPaths, ops)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2244,13 +2346,7 @@ class FirestoreAstroRepository(
             val checkoutsJson = root.optJSONArray("checkouts") ?: JSONArray()
 
             val ops = mutableListOf<(WriteBatch) -> Unit>()
-            val deleteOps = mutableListOf<(WriteBatch) -> Unit>()
-            for (col in listOf("marketCheckouts", "productAliases", "stockMovements", "products", "categories")) {
-                val snap = hhRef.collection(col)
-                    .get()
-                    .await()
-                snap.documents.forEach { doc -> deleteOps.add { batch -> batch.delete(doc.reference) } }
-            }
+            val oldPaths = collectReplaceableDocPaths(household)
 
             val categoryIdMap = mutableMapOf<Long, Long>()
             var catCount = 0
@@ -2444,8 +2540,7 @@ class FirestoreAstroRepository(
                     )
                 )
             }
-            ops.addAll(deleteOps)
-            commitChunkedOps(ops)
+            replaceHouseholdData(household, oldPaths, ops)
             Result.success(
                 BackupRestoreSummary(
                     categoriesRestored = catCount,
