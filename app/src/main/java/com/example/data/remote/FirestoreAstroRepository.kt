@@ -25,6 +25,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -804,9 +805,28 @@ class FirestoreAstroRepository(
             val nowMillis = System.currentTimeMillis()
             val cleanAuthor = authorName.trim().ifBlank { "Morador" }.take(100)
 
-            val ops = mutableListOf<(WriteBatch) -> Unit>()
+            val hhRef = db.collection("households").document(household.docId)
+            val aliasRef = if (cleanCode.isNotBlank() && existingAliases.none { it.externalCode.equals(cleanCode, ignoreCase = true) }) {
+                hhRef.collection("productAliases").document(nextLocalId().toString())
+            } else {
+                null
+            }
+            val aliasData = aliasRef?.let { ref ->
+                nonNullMap(
+                    "householdId" to household.docId,
+                    "memberUids" to household.memberUids,
+                    "localId" to ref.id.toLong(),
+                    "productId" to localId,
+                    "externalCode" to cleanCode,
+                    "marketName" to "Catálogo",
+                    "createdAtMillis" to nowMillis,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            }
 
             if (isNew) {
+                val ops = mutableListOf<(WriteBatch) -> Unit>()
                 ops.add { batch ->
                     batch.set(
                         docRef,
@@ -831,111 +851,106 @@ class FirestoreAstroRepository(
                         )
                     )
                 }
+                if (aliasRef != null && aliasData != null) {
+                    ops.add { batch -> batch.set(aliasRef, aliasData) }
+                }
+                if (cleanQty > 0.0) {
+                    val mvId = nextLocalId()
+                    val mvRef = hhRef.collection("stockMovements").document(mvId.toString())
+                    ops.add { batch ->
+                        batch.set(
+                            mvRef,
+                            nonNullMap(
+                                "householdId" to household.docId,
+                                "memberUids" to household.memberUids,
+                                "localId" to mvId,
+                                "productId" to localId,
+                                "productNameSnapshot" to cleanName,
+                                "productUnitSnapshot" to cleanUnit,
+                                "type" to MovementType.ENTRADA.name,
+                                "quantityDelta" to cleanQty,
+                                "previousBalance" to 0.0,
+                                "newBalance" to cleanQty,
+                                "unitPrice" to cleanPrice,
+                                "totalValue" to cleanQty * cleanPrice,
+                                "reason" to "Cadastro inicial de estoque ($assignedUniqueCode)".take(300),
+                                "authorName" to cleanAuthor,
+                                "timestampMillis" to nowMillis,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+                commitChunkedOps(ops)
             } else {
-                ops.add { batch ->
-                    batch.update(
-                        docRef,
-                        mapOf(
-                            "uniqueCode" to assignedUniqueCode,
-                            "code" to cleanCode,
-                            "name" to cleanName,
-                            "categoryId" to product.categoryId,
-                            "unit" to cleanUnit,
-                            "quantity" to cleanQty,
-                            "minStock" to cleanMin,
-                            "unitPrice" to cleanPrice,
-                            "lastPaidPrice" to product.lastPaidPrice?.coerceAtLeast(0.0),
-                            "expiryDateMillis" to product.expiryDateMillis?.coerceAtLeast(0L),
-                            "notes" to cleanNotes,
-                            "updatedAtMillis" to nowMillis,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-            }
-
-            if (cleanCode.isNotBlank() && existingAliases.none { it.externalCode.equals(cleanCode, ignoreCase = true) }) {
-                val aliasId = nextLocalId()
-                val aliasRef = db.collection("households").document(household.docId)
-                    .collection("productAliases").document(aliasId.toString())
-                ops.add { batch ->
-                    batch.set(
-                        aliasRef,
-                        nonNullMap(
-                            "householdId" to household.docId,
-                            "memberUids" to household.memberUids,
-                            "localId" to aliasId,
-                            "productId" to localId,
-                            "externalCode" to cleanCode,
-                            "marketName" to "Catálogo",
-                            "createdAtMillis" to nowMillis,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-            }
-
-            if (isNew && cleanQty > 0.0) {
+                // A quantidade só é gravada se quem editou mudou o campo. Assim, editar
+                // nome ou preço não apaga uma entrada/saída feita por outro morador.
+                val userChangedQty = previous != null && abs(previous.quantity - cleanQty) > 0.0001
                 val mvId = nextLocalId()
-                val mvRef = db.collection("households").document(household.docId)
-                    .collection("stockMovements").document(mvId.toString())
-                ops.add { batch ->
-                    batch.set(
-                        mvRef,
-                        nonNullMap(
-                            "householdId" to household.docId,
-                            "memberUids" to household.memberUids,
-                            "localId" to mvId,
-                            "productId" to localId,
-                            "productNameSnapshot" to cleanName,
-                            "productUnitSnapshot" to cleanUnit,
-                            "type" to MovementType.ENTRADA.name,
-                            "quantityDelta" to cleanQty,
-                            "previousBalance" to 0.0,
-                            "newBalance" to cleanQty,
-                            "unitPrice" to cleanPrice,
-                            "totalValue" to cleanQty * cleanPrice,
-                            "reason" to "Cadastro inicial de estoque ($assignedUniqueCode)".take(300),
-                            "authorName" to cleanAuthor,
-                            "timestampMillis" to nowMillis,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
+                val mvRef = hhRef.collection("stockMovements").document(mvId.toString())
+                val fields = mutableMapOf<String, Any?>(
+                    "uniqueCode" to assignedUniqueCode,
+                    "code" to cleanCode,
+                    "name" to cleanName,
+                    "categoryId" to product.categoryId,
+                    "unit" to cleanUnit,
+                    "minStock" to cleanMin,
+                    "unitPrice" to cleanPrice,
+                    "lastPaidPrice" to product.lastPaidPrice?.coerceAtLeast(0.0),
+                    "expiryDateMillis" to product.expiryDateMillis?.coerceAtLeast(0L),
+                    "notes" to cleanNotes,
+                    "updatedAtMillis" to nowMillis,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (!userChangedQty) {
+                    val ops = mutableListOf<(WriteBatch) -> Unit>()
+                    ops.add { batch -> batch.update(docRef, fields) }
+                    if (aliasRef != null && aliasData != null) {
+                        ops.add { batch -> batch.set(aliasRef, aliasData) }
+                    }
+                    commitChunkedOps(ops)
+                    return Result.success(localId)
                 }
-            } else if (previous != null && abs(previous.quantity - cleanQty) > 0.0001) {
-                val diff = cleanQty - previous.quantity
-                val mvId = nextLocalId()
-                val mvRef = db.collection("households").document(household.docId)
-                    .collection("stockMovements").document(mvId.toString())
-                ops.add { batch ->
-                    batch.set(
-                        mvRef,
-                        nonNullMap(
-                            "householdId" to household.docId,
-                            "memberUids" to household.memberUids,
-                            "localId" to mvId,
-                            "productId" to localId,
-                            "productNameSnapshot" to cleanName,
-                            "productUnitSnapshot" to cleanUnit,
-                            "type" to MovementType.AJUSTE.name,
-                            "quantityDelta" to diff,
-                            "previousBalance" to previous.quantity.coerceAtLeast(0.0),
-                            "newBalance" to cleanQty,
-                            "unitPrice" to cleanPrice,
-                            "totalValue" to abs(diff) * cleanPrice,
-                            "reason" to "Edição manual no catálogo ($assignedUniqueCode)".take(300),
-                            "authorName" to cleanAuthor,
-                            "timestampMillis" to nowMillis,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
+                fields["quantity"] = cleanQty
+                db.runTransaction { transaction ->
+                    val liveSnap = transaction.get(docRef)
+                    val liveQty = (liveSnap.get("quantity") as? Number)?.toDouble()
+                        ?: previous?.quantity
+                        ?: 0.0
+                    transaction.update(docRef, fields)
+                    if (aliasRef != null && aliasData != null) {
+                        transaction.set(aliasRef, aliasData)
+                    }
+                    // Ajuste é absoluto ("contei e tem X"): o saldo anterior registrado é o
+                    // valor atual no servidor, não o que estava na tela de quem editou.
+                    if (abs(liveQty - cleanQty) > 0.0001) {
+                        val diff = cleanQty - liveQty
+                        transaction.set(
+                            mvRef,
+                            nonNullMap(
+                                "householdId" to household.docId,
+                                "memberUids" to household.memberUids,
+                                "localId" to mvId,
+                                "productId" to localId,
+                                "productNameSnapshot" to cleanName,
+                                "productUnitSnapshot" to cleanUnit,
+                                "type" to MovementType.AJUSTE.name,
+                                "quantityDelta" to diff,
+                                "previousBalance" to liveQty.coerceAtLeast(0.0),
+                                "newBalance" to cleanQty,
+                                "unitPrice" to cleanPrice,
+                                "totalValue" to abs(diff) * cleanPrice,
+                                "reason" to "Edição manual no catálogo ($assignedUniqueCode)".take(300),
+                                "authorName" to cleanAuthor,
+                                "timestampMillis" to nowMillis,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    )
-                }
+                    }
+                }.await()
             }
-
-            commitChunkedOps(ops)
             Result.success(localId)
         } catch (e: CancellationException) {
             throw e
@@ -1400,13 +1415,16 @@ class FirestoreAstroRepository(
             if (saveToStock) {
                 val workingProducts = existingProducts.toMutableList()
                 val workingAliases = existingAliases.toMutableList()
+                val matchedIds = mutableSetOf<Long>()
                 val potentialNewCount = validEntries.count { entry ->
                     val cleanCode = entry.scannedCode.trim().take(64)
                     val match = entry.canonicalProductId?.let { id ->
                         workingProducts.firstOrNull { it.id == id }
                     } ?: ProductMatcher.findCanonicalMatch(workingProducts, workingAliases, cleanCode, entry.name)
+                    match?.let { matchedIds.add(it.id) }
                     match == null
                 }
+                refreshLiveProducts(hhRef, workingProducts, matchedIds)
                 var nextSeq = if (potentialNewCount > 0) {
                     allocateProductSequences(household, potentialNewCount, workingProducts)
                 } else {
@@ -1517,10 +1535,14 @@ class FirestoreAstroRepository(
             val nowMillis = System.currentTimeMillis()
             val workingProducts = existingProducts.toMutableList()
             val workingAliases = existingAliases.toMutableList()
+            val matchedIds = mutableSetOf<Long>()
             val potentialNewCount = selected.count { parsed ->
                 val cleanCode = parsed.code.trim().take(64)
-                ProductMatcher.findCanonicalMatch(workingProducts, workingAliases, cleanCode, parsed.name) == null
+                val match = ProductMatcher.findCanonicalMatch(workingProducts, workingAliases, cleanCode, parsed.name)
+                match?.let { matchedIds.add(it.id) }
+                match == null
             }
+            refreshLiveProducts(hhRef, workingProducts, matchedIds)
             var nextSeq = if (potentialNewCount > 0) {
                 allocateProductSequences(household, potentialNewCount, workingProducts)
             } else {
@@ -1650,6 +1672,47 @@ class FirestoreAstroRepository(
         }
     }
 
+    /**
+     * Troca, em [workingProducts], os produtos de [productIds] pela versão atual do servidor.
+     * O saldo anterior gravado na movimentação passa a refletir o que outros moradores
+     * fizeram desde que a tela foi carregada. O estoque em si é somado com increment.
+     */
+    private suspend fun refreshLiveProducts(
+        hhRef: com.google.firebase.firestore.DocumentReference,
+        workingProducts: MutableList<ProductEntity>,
+        productIds: Set<Long>
+    ) {
+        if (productIds.isEmpty()) return
+        // Se a leitura falhar, segue com os valores da tela: o estoque continua certo
+        // (increment); só o saldo anterior da movimentação pode ficar defasado.
+        try {
+            fetchLiveProducts(hhRef, workingProducts, productIds)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    private suspend fun fetchLiveProducts(
+        hhRef: com.google.firebase.firestore.DocumentReference,
+        workingProducts: MutableList<ProductEntity>,
+        productIds: Set<Long>
+    ) {
+        productIds.map { it.toString() }.chunked(30).forEach { chunk ->
+            val snap = hhRef.collection("products")
+                .whereIn(FieldPath.documentId(), chunk)
+                .get()
+                .await()
+            snap.documents.forEach { doc ->
+                val live = doc.toObject(ProductDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?.toEntity()
+                    ?: return@forEach
+                val idx = workingProducts.indexOfFirst { it.id == live.id }
+                if (idx >= 0) workingProducts[idx] = live
+            }
+        }
+    }
+
     private fun queueIncomingStockOps(
         household: HouseholdDoc,
         ops: MutableList<(WriteBatch) -> Unit>,
@@ -1687,7 +1750,8 @@ class FirestoreAstroRepository(
                 batch.update(
                     prodRef,
                     mapOf(
-                        "quantity" to updated.quantity,
+                        // Soma no servidor: duas compras simultâneas do mesmo item não se sobrescrevem.
+                        "quantity" to FieldValue.increment(quantity),
                         "unitPrice" to updated.unitPrice,
                         "lastPaidPrice" to updated.lastPaidPrice,
                         "updatedAtMillis" to timestampMillis,

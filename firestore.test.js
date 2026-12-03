@@ -668,6 +668,34 @@ test("Membership: outsiders cannot join without the code, removed members lose a
   );
 });
 
+test("Stock: concurrent increments from two members are both kept", async () => {
+  await seedAliceHouseholdWithData();
+  await seedUserProfile(BOB_UID, "Bob");
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  await assertSucceeds(joinBatch(bobDb, BOB_UID, INVITE_CODE));
+
+  const productRef = (db) =>
+    db.collection("households").doc(HOUSEHOLD_ID).collection("products").doc("100");
+  const increment = (db, amount) =>
+    productRef(db).update({
+      quantity: firebase.firestore.FieldValue.increment(amount),
+      updatedAtMillis: 1700000001000,
+      updatedAt: pastDate(500),
+    });
+
+  // Mirrors queueIncomingStockOps: both checkouts start from the same screen (quantity 2)
+  await Promise.all([
+    assertSucceeds(increment(aliceDb, 1)),
+    assertSucceeds(increment(bobDb, 3)),
+  ]);
+
+  const snap = await assertSucceeds(productRef(aliceDb).get());
+  if (snap.data().quantity !== 6) {
+    throw new Error(`Expected quantity 6 (2 + 1 + 3), got ${snap.data().quantity}`);
+  }
+});
+
 test("App version config: signed-in users can read appConfig/android, but list and client writes are denied", async () => {
   await seedAliceHouseholdWithData();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
