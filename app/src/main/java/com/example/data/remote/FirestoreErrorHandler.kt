@@ -59,6 +59,29 @@ fun handleFirestoreError(
     return jsonString
 }
 
+/**
+ * Decide se o app pode trocar a casa ativa do usuário por uma nova.
+ *
+ * Só quando o servidor responde que a casa não existe ou que o acesso foi negado
+ * (o usuário foi removido, ou a casa foi apagada: as regras negam leitura de casa
+ * inexistente). Qualquer outra falha (sem internet, tempo esgotado, servidor
+ * indisponível) não diz nada sobre a casa, e criar outra tiraria o usuário da casa
+ * da família.
+ */
+object WorkspaceRecoveryPolicy {
+    fun canReplaceActiveHousehold(error: Throwable): Boolean {
+        val code = (error.unwrapFirestoreException() as? FirebaseFirestoreException)?.code
+        return code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+            code == FirebaseFirestoreException.Code.NOT_FOUND
+    }
+}
+
+class WorkspaceUnavailableException(cause: Throwable) : Exception(
+    "Não foi possível falar com a nuvem agora. Nenhum dado foi alterado. " +
+        "Confira a internet e toque em Tentar novamente.",
+    cause
+)
+
 fun Throwable.unwrapFirestoreException(): Throwable {
     val firestoreError = generateSequence(this) { it.cause }
         .filterIsInstance<FirebaseFirestoreException>()

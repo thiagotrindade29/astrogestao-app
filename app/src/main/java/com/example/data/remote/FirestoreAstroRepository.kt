@@ -286,10 +286,20 @@ class FirestoreAstroRepository(
                 val existingProfile = userSnap.toObject(UserProfileDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 val activeHid = existingProfile?.activeHouseholdId.orEmpty()
                 if (activeHid.isNotBlank()) {
-                    val hhSnap = runCatching {
+                    val hhSnap = try {
                         db.collection("households").document(activeHid).get().await()
-                    }.getOrNull()
-                    val hh = hhSnap?.toObject(HouseholdDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Falha de rede não prova que a casa sumiu: não cria outra.
+                        if (!WorkspaceRecoveryPolicy.canReplaceActiveHousehold(e)) {
+                            throw WorkspaceUnavailableException(e)
+                        }
+                        null
+                    }
+                    val hh = hhSnap
+                        ?.takeIf { it.exists() }
+                        ?.toObject(HouseholdDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     if (hh != null && uid in hh.memberUids) {
                         if (existingProfile?.displayName != cleanName || existingProfile.email != cleanEmail) {
                             userRef.update(
@@ -316,9 +326,15 @@ class FirestoreAstroRepository(
             Result.success(householdId)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: WorkspaceUnavailableException) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
+            val code = (e.unwrapFirestoreException() as? FirebaseFirestoreException)?.code
+            val offline = code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED
+            Result.failure(if (offline) WorkspaceUnavailableException(e) else e)
         }
     }
 
