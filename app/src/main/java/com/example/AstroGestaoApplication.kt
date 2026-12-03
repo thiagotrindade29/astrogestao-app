@@ -4,12 +4,14 @@ import android.app.Application
 import com.example.data.local.AppDatabase
 import com.example.data.remote.FirestoreAstroRepository
 import com.example.data.repository.ThemePreferencesRepository
+import com.example.notifications.WeeklyLowStockScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class AstroGestaoApplication : Application() {
@@ -32,6 +34,20 @@ class AstroGestaoApplication : Application() {
 
     private val _lastActivityMillis = MutableStateFlow(System.currentTimeMillis())
     val lastActivityMillis: StateFlow<Long> = _lastActivityMillis.asStateFlow()
+
+    override fun onCreate() {
+        super.onCreate()
+        appScope.launch {
+            val enabled = runCatching {
+                preferencesRepository.lowStockNotificationsEnabled.first()
+            }.getOrDefault(true)
+            if (enabled) {
+                runCatching { WeeklyLowStockScheduler.scheduleWeekly(this@AstroGestaoApplication) }
+            } else {
+                runCatching { WeeklyLowStockScheduler.cancelWeekly(this@AstroGestaoApplication) }
+            }
+        }
+    }
 
     fun resetSessionForFreshLaunch() {
         _isSessionUnlocked.value = false

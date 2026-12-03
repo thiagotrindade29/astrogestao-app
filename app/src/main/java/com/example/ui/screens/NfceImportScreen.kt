@@ -105,7 +105,7 @@ fun NfceImportScreen(
     onConsultInput: () -> Unit,
     onOpenPortal: () -> Unit,
     onDismissWebPortal: () -> Unit,
-    onXmlLoaded: (String) -> Unit,
+    onXmlUriLoaded: (Uri) -> Unit,
     onWebViewExtracted: (rawJson: String, isAutoScan: Boolean) -> Unit,
     onToggleItem: (Int) -> Unit,
     onSelectItemCategory: (Int, Long) -> Unit,
@@ -123,6 +123,7 @@ fun NfceImportScreen(
     var showQrScanner by remember { mutableStateOf(false) }
     var showStatePicker by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
 
     fun dismissKeyboard() {
         focusManager.clearFocus(force = true)
@@ -144,12 +145,20 @@ fun NfceImportScreen(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
         val uri = pendingCameraUri
-        if (success && uri != null) onProcessReceiptImage(uri)
+        val file = pendingCameraFile
+        pendingCameraUri = null
+        pendingCameraFile = null
+        if (success && uri != null) {
+            onProcessReceiptImage(uri)
+        } else {
+            runCatching { file?.delete() }
+        }
     }
 
     fun launchCameraCapture() {
         val photoFile = File(context.cacheDir, "cupom_${System.currentTimeMillis()}.jpg")
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+        pendingCameraFile = photoFile
         pendingCameraUri = uri
         cameraCaptureLauncher.launch(uri)
     }
@@ -163,11 +172,7 @@ fun NfceImportScreen(
     val xmlPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            }.getOrNull()?.let(onXmlLoaded)
-        }
+        if (uri != null) onXmlUriLoaded(uri)
     }
 
     if (showQrScanner) {

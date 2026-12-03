@@ -147,4 +147,11 @@
     <string name="confirm_restore_body">A restauração substituirá as categorias, produtos e movimentações atuais pelos dados do arquivo selecionado.</string>
     <string name="error_required">Campo obrigatório</string>
     <string name="error_invalid_number">Informe um valor numérico válido</string>
+
+    <!-- Privacidade e Exclusão de Conta (Play Store) -->
+    <string name="section_privacy_account">Privacidade &amp; Conta</string>
+    <string name="action_privacy_policy">Política de Privacidade</string>
+    <string name="action_delete_account">Excluir minha conta e meus dados</string>
+    <string name="privacy_policy_summary">O AstroGestão armazena seu perfil, estoque, categorias e histórico financeiro de forma isolada na nuvem (Firebase) para sincronização com sua família. A câmera é usada exclusivamente no seu aparelho para ler códigos de barras e cupons fiscais, sem enviar fotos aos servidores.</string>
+    <string name="account_deleted_notice">Sua conta e seus dados foram excluídos permanentemente.</string>
 </resources>

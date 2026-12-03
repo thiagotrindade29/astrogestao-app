@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MarketCheckoutEntity::class,
         HouseholdUserEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -38,6 +38,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE market_checkouts ADD COLUMN nfceAccessKey TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE market_checkouts ADD COLUMN nfceUrl TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE market_checkouts ADD COLUMN itemsSummaryJson TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -48,7 +56,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "astrogestao_erp.db"
                 )
-                    .addMigrations(MIGRATION_3_4)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.example.R
 import com.example.data.local.AppDatabase
 import com.example.data.local.CategoryEntity
@@ -11,10 +12,15 @@ import com.example.data.local.ProductAliasEntity
 import com.example.data.local.ProductEntity
 import com.example.data.local.StockMovementEntity
 import com.example.data.nfce.ParsedNfceItem
+import com.example.data.nfce.SefazPortals
 import com.example.data.repository.BackupRestoreSummary
 import com.example.data.repository.CanonicalResolution
+import com.example.data.repository.CheckoutItemsSerializer
+import com.example.data.repository.CheckoutLineItem
 import com.example.data.repository.PosCheckoutEntry
 import com.example.data.repository.ProductMatcher
+import com.example.data.repository.QuantityUnitHelper
+import com.example.notifications.LowStockReminderPolicy
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -99,6 +105,30 @@ class FirestoreAstroRepository(
             chunk.forEach { op -> op(batch) }
             batch.commit().await()
         }
+    }
+
+    private suspend fun allocateProductSequences(
+        household: HouseholdDoc,
+        count: Int,
+        existingProducts: List<ProductEntity>
+    ): Int {
+        val safeCount = count.coerceAtLeast(1)
+        val fallbackMin = ProductMatcher.nextUniqueSequence(existingProducts).toLong().coerceAtLeast(1L)
+        val hhRef = db.collection("households").document(household.docId)
+        return db.runTransaction { transaction ->
+            val snap = transaction.get(hhRef)
+            val currentSeq = (snap.get("nextProductSeq") as? Number)?.toLong()?.coerceAtLeast(1L) ?: 1L
+            val startSeq = maxOf(currentSeq, fallbackMin)
+            val nextSeq = (startSeq + safeCount).coerceAtMost(10_000_000L)
+            transaction.update(
+                hhRef,
+                mapOf(
+                    "nextProductSeq" to nextSeq,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            startSeq.toInt()
+        }.await()
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -756,7 +786,9 @@ class FirestoreAstroRepository(
             val previous = if (!isNew) existingProducts.firstOrNull { it.id == product.id } else null
             val assignedUniqueCode = product.uniqueCode.ifBlank {
                 previous?.uniqueCode?.ifBlank { null }
-                    ?: ProductMatcher.formatUniqueCode(ProductMatcher.nextUniqueSequence(existingProducts))
+                    ?: ProductMatcher.formatUniqueCode(
+                        allocateProductSequences(household, 1, existingProducts)
+                    )
             }.take(32)
             val cleanCode = product.code.trim().take(64)
             val cleanUnit = product.unit.trim().ifBlank { "un" }.take(20)
@@ -1000,6 +1032,52 @@ class FirestoreAstroRepository(
         }
     }
 
+    suspend fun unlinkBarcodeFromProduct(
+        household: HouseholdDoc,
+        product: ProductEntity,
+        externalCode: String,
+        existingAliases: List<ProductAliasEntity>
+    ): Result<Unit> {
+        val cleanCode = externalCode.trim().take(64)
+        if (cleanCode.isBlank()) return Result.success(Unit)
+        val hhRef = db.collection("households").document(household.docId)
+        val path = "${hhRef.path}/productAliases"
+        return try {
+            requireUserId()
+            val nowMillis = System.currentTimeMillis()
+            val ops = mutableListOf<(WriteBatch) -> Unit>()
+            existingAliases
+                .filter { it.productId == product.id && it.externalCode.equals(cleanCode, ignoreCase = true) }
+                .forEach { alias ->
+                    ops.add { batch ->
+                        batch.delete(hhRef.collection("productAliases").document(alias.id.toString()))
+                    }
+                }
+            if (product.code.equals(cleanCode, ignoreCase = true)) {
+                val prodRef = hhRef.collection("products").document(product.id.toString())
+                ops.add { batch ->
+                    batch.update(
+                        prodRef,
+                        mapOf(
+                            "code" to "",
+                            "updatedAtMillis" to nowMillis,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+            if (ops.isNotEmpty()) {
+                commitChunkedOps(ops)
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun resolveOrCreateCanonicalProduct(
         household: HouseholdDoc,
         existingProducts: List<ProductEntity>,
@@ -1046,7 +1124,8 @@ class FirestoreAstroRepository(
             }
 
             val newId = nextLocalId()
-            val newUniqueCode = ProductMatcher.formatUniqueCode(ProductMatcher.nextUniqueSequence(existingProducts))
+            val allocatedSeq = allocateProductSequences(household, 1, existingProducts)
+            val newUniqueCode = ProductMatcher.formatUniqueCode(allocatedSeq)
             val cleanUnit = unit.trim().ifBlank { "un" }.take(20)
             val cleanPrice = unitPrice.coerceAtLeast(0.0)
             val ops = mutableListOf<(WriteBatch) -> Unit>()
@@ -1133,73 +1212,116 @@ class FirestoreAstroRepository(
         val prodRef = hhRef.collection("products").document(product.id.toString())
         return try {
             requireUserId()
-            val previous = product.quantity.coerceAtLeast(0.0)
-            val effectivePrice = (unitPriceOverride?.takeIf { it >= 0.0 } ?: product.unitPrice).coerceAtLeast(0.0)
-            val newBalance = when (type) {
-                MovementType.ENTRADA -> (previous + amountOrTargetBalance).coerceAtLeast(0.0)
-                MovementType.SAIDA -> (previous - amountOrTargetBalance).coerceAtLeast(0.0)
-                MovementType.AJUSTE -> amountOrTargetBalance.coerceAtLeast(0.0)
-            }
-            val delta = when (type) {
-                MovementType.ENTRADA -> newBalance - previous
-                MovementType.SAIDA -> -(previous - newBalance)
-                MovementType.AJUSTE -> newBalance - previous
-            }
-            val updatedPrice = if (type == MovementType.ENTRADA && effectivePrice > 0.0) effectivePrice else product.unitPrice.coerceAtLeast(0.0)
-            val updatedLastPaid = if (type == MovementType.ENTRADA && product.unitPrice > 0.0 && effectivePrice != product.unitPrice) {
-                product.unitPrice.coerceAtLeast(0.0)
-            } else {
-                product.lastPaidPrice?.coerceAtLeast(0.0)
-            }
             val nowMillis = System.currentTimeMillis()
             val mvId = nextLocalId()
             val mvRef = hhRef.collection("stockMovements").document(mvId.toString())
             val cleanAuthor = authorName.trim().ifBlank { "Morador" }.take(100)
 
-            val ops = listOf<(WriteBatch) -> Unit>(
-                { batch ->
-                    batch.update(
-                        prodRef,
-                        mapOf(
-                            "quantity" to newBalance,
-                            "unitPrice" to updatedPrice,
-                            "lastPaidPrice" to updatedLastPaid,
-                            "updatedAtMillis" to nowMillis,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                },
-                { batch ->
-                    batch.set(
-                        mvRef,
-                        nonNullMap(
-                            "householdId" to household.docId,
-                            "memberUids" to household.memberUids,
-                            "localId" to mvId,
-                            "productId" to product.id,
-                            "productNameSnapshot" to product.name.take(160),
-                            "productUnitSnapshot" to product.unit.ifBlank { "un" }.take(20),
-                            "type" to type.name,
-                            "quantityDelta" to delta,
-                            "previousBalance" to previous,
-                            "newBalance" to newBalance,
-                            "unitPrice" to effectivePrice,
-                            "totalValue" to abs(delta) * effectivePrice,
-                            "reason" to reason.trim().ifBlank { type.label }.take(300),
-                            "authorName" to cleanAuthor,
-                            "timestampMillis" to nowMillis,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
+            db.runTransaction { transaction ->
+                val prodSnap = transaction.get(prodRef)
+                val liveQty = (prodSnap.get("quantity") as? Number)?.toDouble() ?: product.quantity
+                val liveUnitPrice = (prodSnap.get("unitPrice") as? Number)?.toDouble() ?: product.unitPrice
+                val liveLastPaid = (prodSnap.get("lastPaidPrice") as? Number)?.toDouble() ?: product.lastPaidPrice
+                val liveName = (prodSnap.get("name") as? String)?.takeIf { it.isNotBlank() } ?: product.name
+                val liveUnit = (prodSnap.get("unit") as? String)?.takeIf { it.isNotBlank() } ?: product.unit
+
+                val previous = liveQty.coerceAtLeast(0.0)
+                val effectivePrice = (unitPriceOverride?.takeIf { it >= 0.0 } ?: liveUnitPrice).coerceAtLeast(0.0)
+                val newBalance = when (type) {
+                    MovementType.ENTRADA -> (previous + amountOrTargetBalance).coerceAtLeast(0.0)
+                    MovementType.SAIDA -> (previous - amountOrTargetBalance).coerceAtLeast(0.0)
+                    MovementType.AJUSTE -> amountOrTargetBalance.coerceAtLeast(0.0)
                 }
-            )
-            commitChunkedOps(ops)
+                val delta = when (type) {
+                    MovementType.ENTRADA -> newBalance - previous
+                    MovementType.SAIDA -> -(previous - newBalance)
+                    MovementType.AJUSTE -> newBalance - previous
+                }
+                val updatedPrice = if (type == MovementType.ENTRADA && effectivePrice > 0.0) {
+                    effectivePrice
+                } else {
+                    liveUnitPrice.coerceAtLeast(0.0)
+                }
+                val updatedLastPaid = if (type == MovementType.ENTRADA && liveUnitPrice > 0.0 && effectivePrice != liveUnitPrice) {
+                    liveUnitPrice.coerceAtLeast(0.0)
+                } else {
+                    liveLastPaid?.coerceAtLeast(0.0)
+                }
+
+                transaction.update(
+                    prodRef,
+                    mapOf(
+                        "quantity" to newBalance,
+                        "unitPrice" to updatedPrice,
+                        "lastPaidPrice" to updatedLastPaid,
+                        "updatedAtMillis" to nowMillis,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                transaction.set(
+                    mvRef,
+                    nonNullMap(
+                        "householdId" to household.docId,
+                        "memberUids" to household.memberUids,
+                        "localId" to mvId,
+                        "productId" to product.id,
+                        "productNameSnapshot" to liveName.take(160),
+                        "productUnitSnapshot" to liveUnit.ifBlank { "un" }.take(20),
+                        "type" to type.name,
+                        "quantityDelta" to delta,
+                        "previousBalance" to previous,
+                        "newBalance" to newBalance,
+                        "unitPrice" to effectivePrice,
+                        "totalValue" to abs(delta) * effectivePrice,
+                        "reason" to reason.trim().ifBlank { type.label }.take(300),
+                        "authorName" to cleanAuthor,
+                        "timestampMillis" to nowMillis,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, prodRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateCheckoutProvenance(
+        household: HouseholdDoc,
+        checkoutId: Long,
+        storeName: String,
+        notes: String,
+        nfceAccessKey: String,
+        nfceUrl: String
+    ): Result<Unit> {
+        val hhRef = db.collection("households").document(household.docId)
+        val docRef = hhRef.collection("marketCheckouts").document(checkoutId.toString())
+        return try {
+            requireUserId()
+            val cleanStore = storeName.trim().ifBlank { "Supermercado" }.take(120)
+            val cleanNotes = notes.trim().take(500)
+            val cleanKey = SefazPortals.extractAccessKey(nfceAccessKey).orEmpty()
+                .takeIf { it.length == 44 && it.all(Char::isDigit) }
+                .orEmpty()
+            val cleanUrl = SefazPortals.sanitizeSefazUrl(nfceUrl)?.take(600).orEmpty()
+            docRef.update(
+                mapOf(
+                    "storeName" to cleanStore,
+                    "notes" to cleanNotes,
+                    "nfceAccessKey" to cleanKey,
+                    "nfceUrl" to cleanUrl,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
             Result.failure(e)
         }
     }
@@ -1212,7 +1334,9 @@ class FirestoreAstroRepository(
         notes: String,
         entries: List<PosCheckoutEntry>,
         saveToStock: Boolean,
-        authorName: String
+        authorName: String,
+        nfceAccessKey: String = "",
+        nfceUrl: String = ""
     ): Result<Unit> {
         val validEntries = entries.filter { it.quantity > 0.0 && it.name.isNotBlank() }
         if (validEntries.isEmpty()) return Result.success(Unit)
@@ -1223,9 +1347,25 @@ class FirestoreAstroRepository(
             requireUserId()
             val cleanStore = storeName.trim().ifBlank { "Supermercado" }.take(120)
             val cleanNotes = notes.trim().take(500)
+            val cleanKey = SefazPortals.extractAccessKey(nfceAccessKey).orEmpty()
+                .takeIf { it.length == 44 && it.all(Char::isDigit) }
+                .orEmpty()
+            val cleanUrl = SefazPortals.sanitizeSefazUrl(nfceUrl)?.take(600).orEmpty()
             val totalAmount = validEntries.sumOf { it.quantity * it.unitPrice.coerceAtLeast(0.0) }
             val nowMillis = System.currentTimeMillis()
             val cleanAuthor = authorName.trim().ifBlank { "Morador" }.take(100)
+            val itemsSummaryJson = CheckoutItemsSerializer.encode(
+                validEntries.map { entry ->
+                    CheckoutLineItem(
+                        uniqueCode = entry.uniqueCode,
+                        scannedCode = entry.scannedCode,
+                        name = entry.name,
+                        unit = QuantityUnitHelper.normalizeUnit(entry.unit),
+                        quantity = entry.quantity,
+                        unitPrice = entry.unitPrice.coerceAtLeast(0.0)
+                    )
+                }
+            )
 
             val ops = mutableListOf<(WriteBatch) -> Unit>()
             val checkoutId = nextLocalId()
@@ -1242,6 +1382,9 @@ class FirestoreAstroRepository(
                         "itemCount" to validEntries.size,
                         "savedToStock" to saveToStock,
                         "authorName" to cleanAuthor,
+                        "nfceAccessKey" to cleanKey,
+                        "nfceUrl" to cleanUrl,
+                        "itemsSummaryJson" to itemsSummaryJson,
                         "timestampMillis" to nowMillis,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -1252,13 +1395,38 @@ class FirestoreAstroRepository(
             if (saveToStock) {
                 val workingProducts = existingProducts.toMutableList()
                 val workingAliases = existingAliases.toMutableList()
-                var nextSeq = ProductMatcher.nextUniqueSequence(workingProducts)
+                val potentialNewCount = validEntries.count { entry ->
+                    val cleanCode = entry.scannedCode.trim().take(64)
+                    val match = entry.canonicalProductId?.let { id ->
+                        workingProducts.firstOrNull { it.id == id }
+                    } ?: ProductMatcher.findCanonicalMatch(workingProducts, workingAliases, cleanCode, entry.name)
+                    match == null
+                }
+                var nextSeq = if (potentialNewCount > 0) {
+                    allocateProductSequences(household, potentialNewCount, workingProducts)
+                } else {
+                    ProductMatcher.nextUniqueSequence(workingProducts)
+                }
 
                 validEntries.forEach { entry ->
                     val cleanCode = entry.scannedCode.trim().take(64)
                     val match = entry.canonicalProductId?.let { id ->
                         workingProducts.firstOrNull { it.id == id }
                     } ?: ProductMatcher.findCanonicalMatch(workingProducts, workingAliases, cleanCode, entry.name)
+
+                    val normalizedEntryUnit = QuantityUnitHelper.normalizeUnit(entry.unit)
+                    val targetUnit = match?.let { QuantityUnitHelper.normalizeUnit(it.unit) } ?: normalizedEntryUnit
+                    val canConvert = match != null && QuantityUnitHelper.canConvertBetween(normalizedEntryUnit, targetUnit)
+                    val stockQty = if (canConvert) {
+                        QuantityUnitHelper.convertQuantity(entry.quantity, normalizedEntryUnit, targetUnit)
+                    } else {
+                        QuantityUnitHelper.roundQuantity(entry.quantity, normalizedEntryUnit)
+                    }
+                    val stockUnitPrice = if (canConvert) {
+                        QuantityUnitHelper.convertUnitPrice(entry.unitPrice.coerceAtLeast(0.0), normalizedEntryUnit, targetUnit)
+                    } else {
+                        entry.unitPrice.coerceAtLeast(0.0)
+                    }
 
                     val (targetProduct, prevBalance, seqUsed) = queueIncomingStockOps(
                         household = household,
@@ -1269,18 +1437,19 @@ class FirestoreAstroRepository(
                         nextSeq = nextSeq,
                         scannedCode = cleanCode,
                         name = entry.name,
-                        unit = entry.unit,
-                        quantity = entry.quantity,
-                        unitPrice = entry.unitPrice.coerceAtLeast(0.0),
+                        unit = targetUnit,
+                        quantity = stockQty,
+                        unitPrice = stockUnitPrice,
                         categoryId = entry.categoryId,
                         marketName = cleanStore,
                         timestampMillis = nowMillis
                     )
                     nextSeq = seqUsed
 
-                    val effectivePrice = if (entry.unitPrice > 0.0) entry.unitPrice else targetProduct.unitPrice
+                    val effectivePrice = if (stockUnitPrice > 0.0) stockUnitPrice else targetProduct.unitPrice
                     val reason = buildList {
                         add("Frente de Caixa — $cleanStore (${targetProduct.uniqueCode})")
+                        if (cleanKey.isNotBlank()) add("NFC-e ••••${cleanKey.takeLast(4)}")
                         if (cleanNotes.isNotBlank()) add(cleanNotes)
                     }.joinToString(" • ").take(300)
 
@@ -1296,11 +1465,11 @@ class FirestoreAstroRepository(
                                 "productNameSnapshot" to targetProduct.name.take(160),
                                 "productUnitSnapshot" to targetProduct.unit.take(20),
                                 "type" to MovementType.ENTRADA.name,
-                                "quantityDelta" to entry.quantity,
+                                "quantityDelta" to stockQty,
                                 "previousBalance" to prevBalance,
-                                "newBalance" to prevBalance + entry.quantity,
+                                "newBalance" to prevBalance + stockQty,
                                 "unitPrice" to effectivePrice,
-                                "totalValue" to entry.quantity * effectivePrice,
+                                "totalValue" to stockQty * effectivePrice,
                                 "reason" to reason,
                                 "authorName" to cleanAuthor,
                                 "timestampMillis" to nowMillis,
@@ -1329,7 +1498,9 @@ class FirestoreAstroRepository(
         items: List<ParsedNfceItem>,
         storeName: String?,
         defaultCategoryId: Long?,
-        authorName: String
+        authorName: String,
+        nfceAccessKey: String = "",
+        nfceUrl: String = ""
     ): Result<Int> {
         val selected = items.filter { it.selected && it.name.isNotBlank() && it.quantity > 0.0 }
         if (selected.isEmpty()) return Result.success(0)
@@ -1341,16 +1512,44 @@ class FirestoreAstroRepository(
             val nowMillis = System.currentTimeMillis()
             val workingProducts = existingProducts.toMutableList()
             val workingAliases = existingAliases.toMutableList()
-            var nextSeq = ProductMatcher.nextUniqueSequence(workingProducts)
-            val cleanStore = storeName?.trim().orEmpty().take(100)
+            val potentialNewCount = selected.count { parsed ->
+                val cleanCode = parsed.code.trim().take(64)
+                ProductMatcher.findCanonicalMatch(workingProducts, workingAliases, cleanCode, parsed.name) == null
+            }
+            var nextSeq = if (potentialNewCount > 0) {
+                allocateProductSequences(household, potentialNewCount, workingProducts)
+            } else {
+                ProductMatcher.nextUniqueSequence(workingProducts)
+            }
+            val cleanStore = storeName?.trim().orEmpty().take(120)
+            val cleanKey = SefazPortals.extractAccessKey(nfceAccessKey).orEmpty()
+                .takeIf { it.length == 44 && it.all(Char::isDigit) }
+                .orEmpty()
+            val cleanUrl = SefazPortals.sanitizeSefazUrl(nfceUrl)?.take(600).orEmpty()
             val reasonLabel = if (cleanStore.isNotBlank()) "Importação NFC-e ($cleanStore)" else "Importação Cupom / NFC-e"
             val cleanAuthor = authorName.trim().ifBlank { "Morador" }.take(100)
             val ops = mutableListOf<(WriteBatch) -> Unit>()
+            val lineItems = mutableListOf<CheckoutLineItem>()
+            var checkoutTotal = 0.0
             var count = 0
 
             selected.forEach { parsed ->
                 val cleanCode = parsed.code.trim().take(64)
                 val match = ProductMatcher.findCanonicalMatch(workingProducts, workingAliases, cleanCode, parsed.name)
+
+                val normalizedParsedUnit = QuantityUnitHelper.normalizeUnit(parsed.unit)
+                val targetUnit = match?.let { QuantityUnitHelper.normalizeUnit(it.unit) } ?: normalizedParsedUnit
+                val canConvert = match != null && QuantityUnitHelper.canConvertBetween(normalizedParsedUnit, targetUnit)
+                val stockQty = if (canConvert) {
+                    QuantityUnitHelper.convertQuantity(parsed.quantity, normalizedParsedUnit, targetUnit)
+                } else {
+                    QuantityUnitHelper.roundQuantity(parsed.quantity, normalizedParsedUnit)
+                }
+                val stockUnitPrice = if (canConvert) {
+                    QuantityUnitHelper.convertUnitPrice(parsed.unitPrice.coerceAtLeast(0.0), normalizedParsedUnit, targetUnit)
+                } else {
+                    parsed.unitPrice.coerceAtLeast(0.0)
+                }
 
                 val (targetProduct, prevBalance, seqUsed) = queueIncomingStockOps(
                     household = household,
@@ -1361,16 +1560,28 @@ class FirestoreAstroRepository(
                     nextSeq = nextSeq,
                     scannedCode = cleanCode,
                     name = parsed.name,
-                    unit = parsed.unit,
-                    quantity = parsed.quantity,
-                    unitPrice = parsed.unitPrice.coerceAtLeast(0.0),
+                    unit = targetUnit,
+                    quantity = stockQty,
+                    unitPrice = stockUnitPrice,
                     categoryId = parsed.categoryId ?: defaultCategoryId,
                     marketName = cleanStore.ifBlank { "NFC-e" },
                     timestampMillis = nowMillis
                 )
                 nextSeq = seqUsed
 
-                val effectivePrice = if (parsed.unitPrice > 0.0) parsed.unitPrice else targetProduct.unitPrice
+                val effectivePrice = if (stockUnitPrice > 0.0) stockUnitPrice else targetProduct.unitPrice
+                checkoutTotal += parsed.quantity * parsed.unitPrice.coerceAtLeast(0.0)
+                lineItems.add(
+                    CheckoutLineItem(
+                        uniqueCode = targetProduct.uniqueCode,
+                        scannedCode = cleanCode,
+                        name = parsed.name,
+                        unit = normalizedParsedUnit,
+                        quantity = parsed.quantity,
+                        unitPrice = parsed.unitPrice.coerceAtLeast(0.0)
+                    )
+                )
+
                 val mvId = nextLocalId()
                 ops.add { batch ->
                     batch.set(
@@ -1383,11 +1594,11 @@ class FirestoreAstroRepository(
                             "productNameSnapshot" to targetProduct.name.take(160),
                             "productUnitSnapshot" to targetProduct.unit.take(20),
                             "type" to MovementType.ENTRADA.name,
-                            "quantityDelta" to parsed.quantity,
+                            "quantityDelta" to stockQty,
                             "previousBalance" to prevBalance,
-                            "newBalance" to prevBalance + parsed.quantity,
+                            "newBalance" to prevBalance + stockQty,
                             "unitPrice" to effectivePrice,
-                            "totalValue" to parsed.quantity * effectivePrice,
+                            "totalValue" to stockQty * effectivePrice,
                             "reason" to "$reasonLabel (${targetProduct.uniqueCode})".take(300),
                             "authorName" to cleanAuthor,
                             "timestampMillis" to nowMillis,
@@ -1397,6 +1608,31 @@ class FirestoreAstroRepository(
                     )
                 }
                 count++
+            }
+
+            // Registra também o histórico de compra com procedência (mercado + NFC-e + itens)
+            val checkoutId = nextLocalId()
+            ops.add { batch ->
+                batch.set(
+                    hhRef.collection("marketCheckouts").document(checkoutId.toString()),
+                    nonNullMap(
+                        "householdId" to household.docId,
+                        "memberUids" to household.memberUids,
+                        "localId" to checkoutId,
+                        "storeName" to cleanStore.ifBlank { "Importação NFC-e" },
+                        "notes" to "Importado via Cupom / NFC-e",
+                        "totalAmount" to checkoutTotal,
+                        "itemCount" to selected.size,
+                        "savedToStock" to true,
+                        "authorName" to cleanAuthor,
+                        "nfceAccessKey" to cleanKey,
+                        "nfceUrl" to cleanUrl,
+                        "itemsSummaryJson" to CheckoutItemsSerializer.encode(lineItems),
+                        "timestampMillis" to nowMillis,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
             }
 
             commitChunkedOps(ops)
@@ -1624,15 +1860,16 @@ class FirestoreAstroRepository(
             val uid = requireUserId()
             val cleanAuthor = authorName.trim().ifBlank { "Morador" }.take(100)
             val ops = mutableListOf<(WriteBatch) -> Unit>()
+            val deleteOps = mutableListOf<(WriteBatch) -> Unit>()
 
-            // Limpa subcoleções de catálogo da casa atual
+            // Coleta documentos antigos para remover apenas após gravar os novos (operação segura)
             for (col in listOf("marketCheckouts", "productAliases", "stockMovements", "products", "categories")) {
                 val existingSnap = hhRef.collection(col)
                     .whereArrayContains("memberUids", uid)
                     .get()
                     .await()
                 existingSnap.documents.forEach { doc ->
-                    ops.add { batch -> batch.delete(doc.reference) }
+                    deleteOps.add { batch -> batch.delete(doc.reference) }
                 }
             }
 
@@ -1781,6 +2018,16 @@ class FirestoreAstroRepository(
                 }
             }
 
+            ops.add { batch ->
+                batch.update(
+                    hhRef,
+                    mapOf(
+                        "nextProductSeq" to 7L,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            ops.addAll(deleteOps)
             commitChunkedOps(ops)
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1874,6 +2121,9 @@ class FirestoreAstroRepository(
                         put("itemCount", ck.itemCount)
                         put("savedToStock", ck.savedToStock)
                         put("authorName", ck.authorName)
+                        put("nfceAccessKey", ck.nfceAccessKey)
+                        put("nfceUrl", ck.nfceUrl)
+                        put("itemsSummaryJson", ck.itemsSummaryJson)
                         put("timestampMillis", ck.timestampMillis)
                     })
                 }
@@ -1905,12 +2155,13 @@ class FirestoreAstroRepository(
             val checkoutsJson = root.optJSONArray("checkouts") ?: JSONArray()
 
             val ops = mutableListOf<(WriteBatch) -> Unit>()
+            val deleteOps = mutableListOf<(WriteBatch) -> Unit>()
             for (col in listOf("marketCheckouts", "productAliases", "stockMovements", "products", "categories")) {
                 val snap = hhRef.collection(col)
                     .whereArrayContains("memberUids", uid)
                     .get()
                     .await()
-                snap.documents.forEach { doc -> ops.add { batch -> batch.delete(doc.reference) } }
+                snap.documents.forEach { doc -> deleteOps.add { batch -> batch.delete(doc.reference) } }
             }
 
             val categoryIdMap = mutableMapOf<Long, Long>()
@@ -2060,6 +2311,12 @@ class FirestoreAstroRepository(
             for (i in 0 until checkoutsJson.length()) {
                 val obj = checkoutsJson.getJSONObject(i)
                 val ckId = nextLocalId()
+                val rawKey = obj.optString("nfceAccessKey", "")
+                val cleanKey = SefazPortals.extractAccessKey(rawKey).orEmpty()
+                    .takeIf { it.length == 44 && it.all(Char::isDigit) }
+                    .orEmpty()
+                val cleanUrl = SefazPortals.sanitizeSefazUrl(obj.optString("nfceUrl", ""))?.take(600).orEmpty()
+                val cleanItemsJson = obj.optString("itemsSummaryJson", "").take(20_000)
                 ops.add { batch ->
                     batch.set(
                         hhRef.collection("marketCheckouts").document(ckId.toString()),
@@ -2073,6 +2330,9 @@ class FirestoreAstroRepository(
                             "itemCount" to obj.optInt("itemCount", 0).coerceAtLeast(0),
                             "savedToStock" to obj.optBoolean("savedToStock", true),
                             "authorName" to obj.optString("authorName", "Morador").ifBlank { "Morador" }.take(100),
+                            "nfceAccessKey" to cleanKey,
+                            "nfceUrl" to cleanUrl,
+                            "itemsSummaryJson" to cleanItemsJson,
                             "timestampMillis" to obj.optLong("timestampMillis", System.currentTimeMillis()).coerceAtLeast(0L),
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
@@ -2082,6 +2342,16 @@ class FirestoreAstroRepository(
                 checkoutCount++
             }
 
+            ops.add { batch ->
+                batch.update(
+                    hhRef,
+                    mapOf(
+                        "nextProductSeq" to nextSeq.toLong().coerceIn(1L, 10_000_000L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            ops.addAll(deleteOps)
             commitChunkedOps(ops)
             Result.success(
                 BackupRestoreSummary(
@@ -2106,6 +2376,17 @@ class FirestoreAstroRepository(
         }.getOrDefault(false)
     }
 
+    suspend fun clearLocalRoomDatabase(localDb: AppDatabase) {
+        localDb.withTransaction {
+            localDb.marketCheckoutDao().deleteAll()
+            localDb.productAliasDao().deleteAll()
+            localDb.stockMovementDao().deleteAll()
+            localDb.productDao().deleteAll()
+            localDb.categoryDao().deleteAll()
+            localDb.householdUserDao().deleteAll()
+        }
+    }
+
     suspend fun migrateLocalRoomToCloud(
         household: HouseholdDoc,
         localDb: AppDatabase
@@ -2120,10 +2401,115 @@ class FirestoreAstroRepository(
                 return Result.success(BackupRestoreSummary(0, 0, 0, 0, 0))
             }
             val json = exportBackupJson(cats, prods, aliases, moves, checkouts)
-            importBackupJson(household, json)
+            val result = importBackupJson(household, json)
+            if (result.isSuccess) {
+                runCatching { clearLocalRoomDatabase(localDb) }
+            }
+            result
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCurrentUserAccountAndData(localDb: AppDatabase): Result<Unit> {
+        val currentUser = auth.currentUser
+            ?: return Result.failure(IllegalStateException("Nenhuma conta autenticada encontrada."))
+        val uid = currentUser.uid
+        var currentPath = "users/$uid"
+        return try {
+            val householdsSnap = db.collection("households")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+
+            val subCollections = listOf(
+                "marketCheckouts",
+                "productAliases",
+                "stockMovements",
+                "products",
+                "categories",
+                "members"
+            )
+
+            householdsSnap.documents.forEach { hhDoc ->
+                val hh = hhDoc.toObject(
+                    HouseholdDoc::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ) ?: return@forEach
+                val hhRef = hhDoc.reference
+                currentPath = hhRef.path
+
+                if (hh.ownerUid == uid) {
+                    val deleteOps = mutableListOf<(WriteBatch) -> Unit>()
+                    if (hh.inviteCode.isNotBlank()) {
+                        val inviteRef = db.collection("householdInvites").document(hh.inviteCode)
+                        val inviteSnap = runCatching { inviteRef.get().await() }.getOrNull()
+                        if (inviteSnap != null && inviteSnap.exists()) {
+                            deleteOps.add { batch -> batch.delete(inviteRef) }
+                        }
+                    }
+                    subCollections.forEach { col ->
+                        val snap = hhRef.collection(col)
+                            .whereArrayContains("memberUids", uid)
+                            .get()
+                            .await()
+                        snap.documents.forEach { doc ->
+                            deleteOps.add { batch -> batch.delete(doc.reference) }
+                        }
+                    }
+                    deleteOps.add { batch -> batch.delete(hhRef) }
+                    commitChunkedOps(deleteOps)
+                } else {
+                    val leaveOps = mutableListOf<(WriteBatch) -> Unit>()
+                    val remainingUids = hh.memberUids.filter { it != uid }
+                    subCollections.forEach { col ->
+                        val snap = hhRef.collection(col)
+                            .whereArrayContains("memberUids", uid)
+                            .get()
+                            .await()
+                        snap.documents.forEach { doc ->
+                            if (col == "members" && doc.id == uid) {
+                                leaveOps.add { batch -> batch.delete(doc.reference) }
+                            } else if (remainingUids.isNotEmpty()) {
+                                leaveOps.add { batch ->
+                                    batch.update(
+                                        doc.reference,
+                                        mapOf(
+                                            "memberUids" to remainingUids,
+                                            "updatedAt" to FieldValue.serverTimestamp()
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (remainingUids.isNotEmpty()) {
+                        leaveOps.add { batch ->
+                            batch.update(
+                                hhRef,
+                                mapOf(
+                                    "memberUids" to remainingUids,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                    }
+                    commitChunkedOps(leaveOps)
+                }
+            }
+
+            currentPath = "users/$uid"
+            db.collection("users").document(uid).delete().await()
+
+            currentUser.delete().await()
+            runCatching { clearLocalRoomDatabase(localDb) }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, currentPath)
             Result.failure(e)
         }
     }
@@ -2144,6 +2530,51 @@ class FirestoreAstroRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.GET, "appConfig/android")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchLowStockProductsOnce(): Result<List<ProductEntity>?> {
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            return Result.success(null)
+        }
+        var path = "users/$uid"
+        return try {
+            val userSnap = db.collection("users").document(uid).get().await()
+            val householdId = userSnap
+                .toObject(UserProfileDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?.activeHouseholdId
+                ?.trim()
+                .orEmpty()
+            if (householdId.isBlank()) {
+                return Result.success(null)
+            }
+
+            val hhRef = db.collection("households").document(householdId)
+            path = "${hhRef.path}/categories"
+            val categoriesSnap = hhRef.collection("categories")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            val categories = categoriesSnap
+                .toObjects(CategoryDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .map { it.toEntity() }
+
+            path = "${hhRef.path}/products"
+            val productsSnap = hhRef.collection("products")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            val products = productsSnap
+                .toObjects(ProductDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .map { it.toEntity() }
+
+            Result.success(LowStockReminderPolicy.filterLowStockForRestock(products, categories))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
             Result.failure(e)
         }
     }

@@ -433,9 +433,35 @@ test("Kotlin-mirrored creates & partial updates succeed and reject shadow/invali
       itemCount: 1,
       savedToStock: true,
       authorName: "Alice",
+      nfceAccessKey: "",
+      nfceUrl: "",
+      itemsSummaryJson: '[{"u":"AST-0002","n":"Café 500g","un":"un","q":1,"p":19.0}]',
       timestampMillis: 1700000002000,
       createdAt: ts,
       updatedAt: ts,
+    })
+  );
+
+  // Retroactive NFC-e linkage on an existing checkout succeeds for household member
+  await assertSucceeds(
+    aliceDb.collection("households").doc(HOUSEHOLD_ID).collection("marketCheckouts").doc("401").update({
+      nfceAccessKey: "42261144907858000112650010000123451000123456",
+      nfceUrl: "https://sat.sef.sc.gov.br/nfce/consulta?p=42261144907858000112650010000123451000123456",
+      updatedAt: pastDate(900),
+    })
+  );
+
+  // Reject invalid nfceAccessKey format or unauthorized totalAmount tampering on checkout update
+  await assertFails(
+    aliceDb.collection("households").doc(HOUSEHOLD_ID).collection("marketCheckouts").doc("401").update({
+      nfceAccessKey: "12345-INVALID",
+      updatedAt: pastDate(800),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("households").doc(HOUSEHOLD_ID).collection("marketCheckouts").doc("401").update({
+      totalAmount: 1.0,
+      updatedAt: pastDate(800),
     })
   );
 

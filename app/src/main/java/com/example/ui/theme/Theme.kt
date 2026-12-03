@@ -64,8 +64,8 @@ private val DarkExtendedColors = AstroExtendedColors(
     // Apenas Azul Sideral (60%), Prata de Níquel (30%) e Lilás Órion (10%)
     positive = LilasOrionSoft,
     positiveContainer = LilasOrionContainer,
-    negative = AzulSideralBg,
-    negativeContainer = PrataNiquel,
+    negative = PrataNiquelLight,
+    negativeContainer = PrataNiquelContainer,
     warning = PrataNiquel,
     warningContainer = AzulSideralElevated,
     info = PrataNiquelLight,

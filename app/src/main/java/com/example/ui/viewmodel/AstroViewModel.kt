@@ -25,10 +25,12 @@ import com.example.data.remote.HouseholdDoc
 import com.example.data.remote.unwrapFirestoreException
 import com.example.data.repository.PosCheckoutEntry
 import com.example.data.repository.ProductMatcher
+import com.example.data.repository.QuantityUnitHelper
 import com.example.data.repository.ThemePreferencesRepository
 import com.example.data.repository.VersionComparator
 import com.example.notifications.LowStockNotificationHelper
 import com.example.notifications.LowStockReminderPolicy
+import com.example.notifications.WeeklyLowStockScheduler
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -46,10 +48,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.ceil
 import kotlin.math.max
 
@@ -101,6 +105,7 @@ class AstroViewModel(
     private val filterState = MutableStateFlow(FilterState())
     private val hasLocalMigration = MutableStateFlow(false)
     private val isSyncingWorkspace = MutableStateFlow(false)
+    private val isDeletingAccount = MutableStateFlow(false)
     private val bootstrapError = MutableStateFlow<String?>(null)
     private val remoteVersionConfig = MutableStateFlow<AppVersionConfigDoc?>(null)
     private val isCheckingUpdate = MutableStateFlow(false)
@@ -223,6 +228,7 @@ class AstroViewModel(
         filterState,
         hasLocalMigration,
         isSyncingWorkspace,
+        isDeletingAccount,
         bootstrapError
     ) { values ->
         val cloud = values[0] as CloudDataState
@@ -230,10 +236,11 @@ class AstroViewModel(
         val filters = values[2] as FilterState
         val localMig = values[3] as Boolean
         val syncing = values[4] as Boolean
-        val bootErr = values[5] as String?
+        val deletingAcc = values[5] as Boolean
+        val bootErr = values[6] as String?
         val updateInfo = buildAppUpdateInfo(prefState)
 
-        when (cloud) {
+        val state = when (cloud) {
             CloudDataState.Loading -> AstroUiState(
                 isLoading = bootErr == null,
                 isLoggedIn = true,
@@ -242,6 +249,7 @@ class AstroViewModel(
                 userName = userName,
                 cloudErrorMessage = bootErr,
                 isSyncingWorkspace = syncing,
+                isDeletingAccount = deletingAcc,
                 isDarkMode = prefState.isDarkMode,
                 lowStockNotificationsEnabled = prefState.lowStockNotificationsEnabled,
                 appUpdateInfo = updateInfo,
@@ -260,6 +268,7 @@ class AstroViewModel(
                 userName = userName,
                 cloudErrorMessage = cloud.message,
                 isSyncingWorkspace = syncing,
+                isDeletingAccount = deletingAcc,
                 isDarkMode = prefState.isDarkMode,
                 lowStockNotificationsEnabled = prefState.lowStockNotificationsEnabled,
                 appUpdateInfo = updateInfo,
@@ -284,6 +293,7 @@ class AstroViewModel(
                 hasLocalMigrationAvailable = localMig,
                 cloudErrorMessage = bootErr,
                 isSyncingWorkspace = syncing,
+                isDeletingAccount = deletingAcc,
                 isDarkMode = prefState.isDarkMode,
                 lowStockNotificationsEnabled = prefState.lowStockNotificationsEnabled,
                 appUpdateInfo = updateInfo,
@@ -300,17 +310,20 @@ class AstroViewModel(
                 movementFilterType = filters.movementFilterType
             )
         }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = AstroUiState(
-            isLoading = true,
-            isLoggedIn = true,
-            currentUserId = currentUserId,
-            userEmail = userEmail,
-            userName = userName
+        state.warmDerivedCache()
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = AstroUiState(
+                isLoading = true,
+                isLoggedIn = true,
+                currentUserId = currentUserId,
+                userEmail = userEmail,
+                userName = userName
+            )
         )
-    )
 
     init {
         initializeCloudWorkspace()
@@ -407,9 +420,11 @@ class AstroViewModel(
         viewModelScope.launch {
             prefs.setLowStockNotificationsEnabled(enabled)
             if (!enabled) {
+                WeeklyLowStockScheduler.cancelWeekly(context)
                 LowStockNotificationHelper.cancelLowStockReminder(context)
                 prefs.clearLowStockNotificationRecord()
             } else {
+                WeeklyLowStockScheduler.scheduleWeekly(context)
                 evaluateLowStockReminder(context, forceCheck = true)
             }
         }
@@ -419,6 +434,10 @@ class AstroViewModel(
         viewModelScope.launch {
             val state = uiState.value
             if (state.isLoading || state.householdId.isBlank()) return@launch
+
+            if (state.lowStockNotificationsEnabled) {
+                WeeklyLowStockScheduler.scheduleWeekly(context)
+            }
 
             val lowStock = state.lowStockProducts
             if (lowStock.isEmpty()) {
@@ -522,6 +541,32 @@ class AstroViewModel(
         }
     }
 
+    fun deleteAccountAndCloudData(context: Context, onAccountDeleted: () -> Unit) {
+        if (isDeletingAccount.value) return
+        viewModelScope.launch {
+            isDeletingAccount.value = true
+            val result = withContext(Dispatchers.IO) {
+                repository.deleteCurrentUserAccountAndData(localDb)
+            }
+            result.fold(
+                onSuccess = {
+                    runCatching { prefs.clearAllForAccountDeletion() }
+                    runCatching { WeeklyLowStockScheduler.cancelWeekly(context) }
+                    runCatching { LowStockNotificationHelper.cancelLowStockReminder(context) }
+                    isDeletingAccount.value = false
+                    onAccountDeleted()
+                },
+                onFailure = { err ->
+                    isDeletingAccount.value = false
+                    emitResultError(
+                        err,
+                        "Não foi possível excluir a conta. Verifique sua conexão e tente confirmar seu acesso novamente."
+                    )
+                }
+            )
+        }
+    }
+
     // ---- FILTROS E CATÁLOGO ----
 
     fun updateProductSearch(query: String) {
@@ -619,7 +664,14 @@ class AstroViewModel(
     }
 
     fun dismissUnmatchedCode() {
-        _posState.value = _posState.value.copy(unmatchedScannedCode = null)
+        _posState.value = _posState.value.copy(
+            unmatchedScannedCode = null,
+            unmatchedScaleInfo = null
+        )
+    }
+
+    fun dismissPendingScaleMatch() {
+        _posState.value = _posState.value.copy(pendingScaleMatch = null)
     }
 
     fun onBarcodeScannedInMarket(rawCode: String) {
@@ -631,18 +683,60 @@ class AstroViewModel(
         if (matchedProduct != null) {
             addProductToPosCart(product = matchedProduct, scannedCodeUsed = cleanCode)
             _snackbarMessages.tryEmit("${matchedProduct.name} (${matchedProduct.uniqueCode}) bipado!")
-        } else {
-            _posState.value = _posState.value.copy(unmatchedScannedCode = cleanCode)
+            return
         }
+
+        val scaleInfo = QuantityUnitHelper.parseBrazilianScaleBarcode(cleanCode)
+        if (scaleInfo != null) {
+            val pluMatch = scaleInfo.pluCandidates.firstNotNullOfOrNull { cand ->
+                ProductMatcher.findByCode(state.products, state.aliases, cand)
+            }
+            if (pluMatch != null) {
+                _posState.value = _posState.value.copy(
+                    pendingScaleMatch = PendingScaleMatch(product = pluMatch, parsedScale = scaleInfo),
+                    searchQuery = ""
+                )
+                return
+            }
+        }
+
+        _posState.value = _posState.value.copy(
+            unmatchedScannedCode = cleanCode,
+            unmatchedScaleInfo = scaleInfo
+        )
     }
 
     fun addProductToPosCart(product: ProductEntity, scannedCodeUsed: String? = null) {
+        val normUnit = QuantityUnitHelper.normalizeUnit(product.unit)
+        val defaultQty = when (normUnit) {
+            "g", "ml" -> 100.0
+            else -> 1.0
+        }
         upsertProductIntoCart(
             product = product,
             scannedCodeUsed = scannedCodeUsed,
-            quantityToAdd = 1.0,
-            unitPriceOverride = null
+            quantityToAdd = defaultQty,
+            unitPriceOverride = null,
+            unitOverride = normUnit
         )
+    }
+
+    fun confirmScaleMatchToCart(
+        product: ProductEntity,
+        scannedCode: String,
+        unit: String,
+        quantity: Double,
+        unitPrice: Double
+    ) {
+        _posState.value = _posState.value.copy(pendingScaleMatch = null)
+        upsertProductIntoCart(
+            product = product,
+            scannedCodeUsed = scannedCode,
+            quantityToAdd = quantity,
+            unitPriceOverride = unitPrice.takeIf { it >= 0.0 },
+            unitOverride = QuantityUnitHelper.normalizeUnit(unit)
+        )
+        _snackbarMessages.tryEmit("${product.name} pesado e adicionado ao carrinho!")
     }
 
     fun linkScannedCodeToExistingProduct(product: ProductEntity, scannedCode: String) {
@@ -676,6 +770,11 @@ class AstroViewModel(
         val ready = activeReadyState() ?: return
         val marketName = _posState.value.storeName
         val saveToStock = _posState.value.saveToStock
+        val normalizedUnit = QuantityUnitHelper.normalizeUnit(unit)
+        val cleanQty = QuantityUnitHelper.roundQuantity(
+            quantity.coerceAtLeast(QuantityUnitHelper.minQuantityForUnit(normalizedUnit)),
+            normalizedUnit
+        )
         viewModelScope.launch {
             if (saveToStock) {
                 repository.resolveOrCreateCanonicalProduct(
@@ -684,7 +783,7 @@ class AstroViewModel(
                     existingAliases = ready.aliases,
                     scannedCode = scannedCode,
                     name = name,
-                    unit = unit,
+                    unit = normalizedUnit,
                     unitPrice = unitPrice,
                     marketName = marketName,
                     categoryId = categoryId
@@ -694,8 +793,9 @@ class AstroViewModel(
                         upsertProductIntoCart(
                             product = prod,
                             scannedCodeUsed = scannedCode.ifBlank { prod.code },
-                            quantityToAdd = quantity,
-                            unitPriceOverride = unitPrice.takeIf { it > 0.0 }
+                            quantityToAdd = cleanQty,
+                            unitPriceOverride = unitPrice.takeIf { it > 0.0 },
+                            unitOverride = normalizedUnit
                         )
                         val msg = when (resolution.matchedBy) {
                             "name" -> "Nome já existente! Vinculado ao código único ${prod.uniqueCode} sem duplicar."
@@ -712,8 +812,9 @@ class AstroViewModel(
                     upsertProductIntoCart(
                         product = existingByName,
                         scannedCodeUsed = scannedCode.ifBlank { existingByName.code },
-                        quantityToAdd = quantity,
-                        unitPriceOverride = unitPrice.takeIf { it > 0.0 }
+                        quantityToAdd = cleanQty,
+                        unitPriceOverride = unitPrice.takeIf { it > 0.0 },
+                        unitOverride = normalizedUnit
                     )
                 } else {
                     val current = _posState.value
@@ -726,9 +827,9 @@ class AstroViewModel(
                             uniqueCode = "AVULSO",
                             scannedCode = scannedCode,
                             name = name.trim(),
-                            unit = unit.ifBlank { "un" },
-                            quantity = quantity,
-                            unitPrice = unitPrice,
+                            unit = normalizedUnit,
+                            quantity = cleanQty,
+                            unitPrice = unitPrice.coerceAtLeast(0.0),
                             previousPrice = null,
                             categoryId = categoryId
                         )
@@ -736,7 +837,8 @@ class AstroViewModel(
                     _posState.value = current.copy(
                         cartItems = updatedList,
                         searchQuery = "",
-                        unmatchedScannedCode = null
+                        unmatchedScannedCode = null,
+                        unmatchedScaleInfo = null
                     )
                 }
                 _snackbarMessages.tryEmit("Item adicionado ao carrinho (modo somente gasto).")
@@ -748,16 +850,39 @@ class AstroViewModel(
         product: ProductEntity,
         scannedCodeUsed: String?,
         quantityToAdd: Double,
-        unitPriceOverride: Double?
+        unitPriceOverride: Double?,
+        unitOverride: String? = null
     ) {
         val current = _posState.value
         val updated = current.cartItems.toMutableList()
         val existingIndex = updated.indexOfFirst { it.canonicalProductId == product.id }
+        val entryUnit = QuantityUnitHelper.normalizeUnit(unitOverride ?: product.unit)
+        val entryQty = QuantityUnitHelper.roundQuantity(
+            quantityToAdd.coerceAtLeast(QuantityUnitHelper.minQuantityForUnit(entryUnit)),
+            entryUnit
+        )
+
         if (existingIndex >= 0) {
             val prev = updated[existingIndex]
+            val targetUnit = prev.normalizedUnit
+            val addedQtyInTarget = if (QuantityUnitHelper.canConvertBetween(entryUnit, targetUnit)) {
+                QuantityUnitHelper.convertQuantity(entryQty, entryUnit, targetUnit)
+            } else {
+                entryQty
+            }
+            val resolvedPriceInTarget = if (unitPriceOverride != null) {
+                if (QuantityUnitHelper.canConvertBetween(entryUnit, targetUnit)) {
+                    QuantityUnitHelper.convertUnitPrice(unitPriceOverride, entryUnit, targetUnit)
+                } else {
+                    unitPriceOverride
+                }
+            } else {
+                prev.unitPrice
+            }
             updated[existingIndex] = prev.copy(
-                quantity = prev.quantity + quantityToAdd,
-                unitPrice = unitPriceOverride ?: prev.unitPrice
+                quantity = QuantityUnitHelper.roundQuantity(prev.quantity + addedQtyInTarget, targetUnit),
+                unitPrice = resolvedPriceInTarget.coerceAtLeast(0.0),
+                scannedCode = scannedCodeUsed?.takeIf { it.isNotBlank() } ?: prev.scannedCode
             )
         } else {
             updated.add(
@@ -768,9 +893,9 @@ class AstroViewModel(
                     uniqueCode = product.uniqueCode,
                     scannedCode = scannedCodeUsed ?: product.code,
                     name = product.name,
-                    unit = product.unit,
-                    quantity = quantityToAdd,
-                    unitPrice = unitPriceOverride ?: product.unitPrice,
+                    unit = entryUnit,
+                    quantity = entryQty,
+                    unitPrice = (unitPriceOverride ?: product.unitPrice).coerceAtLeast(0.0),
                     previousPrice = product.lastPaidPrice ?: product.unitPrice.takeIf { it > 0.0 },
                     categoryId = product.categoryId
                 )
@@ -779,7 +904,8 @@ class AstroViewModel(
         _posState.value = current.copy(
             cartItems = updated,
             searchQuery = "",
-            unmatchedScannedCode = null
+            unmatchedScannedCode = null,
+            unmatchedScaleInfo = null
         )
     }
 
@@ -794,7 +920,16 @@ class AstroViewModel(
         var added = 0
         lowStock.forEach { prod ->
             if (updated.none { it.canonicalProductId == prod.id }) {
-                val suggestedQty = max(1.0, ceil((prod.minStock - prod.quantity).coerceAtLeast(1.0)))
+                val normUnit = QuantityUnitHelper.normalizeUnit(prod.unit)
+                val missing = (prod.minStock - prod.quantity)
+                val suggestedQty = if (QuantityUnitHelper.isContinuousMeasure(normUnit)) {
+                    QuantityUnitHelper.roundQuantity(
+                        missing.coerceAtLeast(QuantityUnitHelper.stepForUnit(normUnit)),
+                        normUnit
+                    )
+                } else {
+                    max(1.0, ceil(missing.coerceAtLeast(1.0)))
+                }
                 updated.add(
                     PosCartItem(
                         key = "prod_${prod.id}",
@@ -802,7 +937,7 @@ class AstroViewModel(
                         uniqueCode = prod.uniqueCode,
                         scannedCode = prod.code,
                         name = prod.name,
-                        unit = prod.unit,
+                        unit = normUnit,
                         quantity = suggestedQty,
                         unitPrice = prod.unitPrice,
                         previousPrice = prod.lastPaidPrice ?: prod.unitPrice.takeIf { it > 0.0 },
@@ -823,8 +958,14 @@ class AstroViewModel(
     fun updatePosItemQuantity(key: String, newQty: Double) {
         val current = _posState.value
         _posState.value = current.copy(
-            cartItems = current.cartItems.map {
-                if (it.key == key) it.copy(quantity = newQty.coerceAtLeast(0.1)) else it
+            cartItems = current.cartItems.map { item ->
+                if (item.key == key) {
+                    val min = QuantityUnitHelper.minQuantityForUnit(item.unit)
+                    val rounded = QuantityUnitHelper.roundQuantity(newQty.coerceAtLeast(min), item.unit)
+                    item.copy(quantity = rounded)
+                } else {
+                    item
+                }
             }
         )
     }
@@ -838,25 +979,169 @@ class AstroViewModel(
         )
     }
 
-    fun removePosItem(key: String) {
+    fun updatePosCartItemDetails(
+        key: String,
+        name: String,
+        unit: String,
+        quantity: Double,
+        unitPrice: Double,
+        categoryId: Long?,
+        alsoUpdateCatalog: Boolean
+    ) {
+        val cleanName = name.trim().take(160)
+        if (cleanName.isBlank()) return
+        val cleanUnit = QuantityUnitHelper.normalizeUnit(unit)
+        val cleanQty = QuantityUnitHelper.roundQuantity(
+            quantity.coerceAtLeast(QuantityUnitHelper.minQuantityForUnit(cleanUnit)),
+            cleanUnit
+        )
+        val cleanPrice = unitPrice.coerceAtLeast(0.0)
+
         val current = _posState.value
-        _posState.value = current.copy(cartItems = current.cartItems.filterNot { it.key == key })
+        val targetItem = current.cartItems.firstOrNull { it.key == key } ?: return
+        _posState.value = current.copy(
+            cartItems = current.cartItems.map { item ->
+                if (item.key == key) {
+                    item.copy(
+                        name = cleanName,
+                        unit = cleanUnit,
+                        quantity = cleanQty,
+                        unitPrice = cleanPrice,
+                        categoryId = categoryId
+                    )
+                } else {
+                    item
+                }
+            }
+        )
+
+        if (alsoUpdateCatalog && targetItem.canonicalProductId != null) {
+            val ready = activeReadyState() ?: return
+            val existingProd = ready.products.firstOrNull { it.id == targetItem.canonicalProductId } ?: return
+            val existingUnit = QuantityUnitHelper.normalizeUnit(existingProd.unit)
+            val convertedStockQty = if (existingUnit != cleanUnit && QuantityUnitHelper.canConvertBetween(existingUnit, cleanUnit)) {
+                QuantityUnitHelper.convertQuantity(existingProd.quantity, existingUnit, cleanUnit)
+            } else {
+                existingProd.quantity
+            }
+            val convertedMinStock = if (existingUnit != cleanUnit && QuantityUnitHelper.canConvertBetween(existingUnit, cleanUnit)) {
+                QuantityUnitHelper.convertQuantity(existingProd.minStock, existingUnit, cleanUnit)
+            } else {
+                existingProd.minStock
+            }
+            viewModelScope.launch {
+                repository.saveProduct(
+                    household = ready.household,
+                    product = existingProd.copy(
+                        name = cleanName,
+                        unit = cleanUnit,
+                        quantity = convertedStockQty,
+                        minStock = convertedMinStock,
+                        unitPrice = cleanPrice,
+                        categoryId = categoryId
+                    ),
+                    existingProducts = ready.products,
+                    existingAliases = ready.aliases,
+                    authorName = userName
+                ).fold(
+                    onSuccess = { _snackbarMessages.tryEmit("Item e cadastro atualizados.") },
+                    onFailure = { emitResultError(it, "Item editado no carrinho, mas falhou ao atualizar cadastro.") }
+                )
+            }
+        } else {
+            _snackbarMessages.tryEmit("Item atualizado no carrinho.")
+        }
     }
 
-    fun finalizePosCheckout() {
+    fun removePosItem(key: String) {
+        val current = _posState.value
+        val removed = current.cartItems.firstOrNull { it.key == key } ?: return
+        _posState.value = current.copy(
+            cartItems = current.cartItems.filterNot { it.key == key },
+            lastRemovedItem = removed
+        )
+    }
+
+    fun undoRemovePosItem() {
+        val current = _posState.value
+        val removed = current.lastRemovedItem ?: return
+        val updated = current.cartItems.toMutableList()
+        val existingIdx = updated.indexOfFirst { it.key == removed.key }
+        if (existingIdx >= 0) {
+            val existing = updated[existingIdx]
+            updated[existingIdx] = existing.copy(
+                quantity = QuantityUnitHelper.roundQuantity(existing.quantity + removed.quantity, existing.unit)
+            )
+        } else {
+            updated.add(0, removed)
+        }
+        _posState.value = current.copy(cartItems = updated, lastRemovedItem = null)
+    }
+
+    fun dismissLastRemovedItem() {
+        _posState.value = _posState.value.copy(lastRemovedItem = null)
+    }
+
+    fun unlinkBarcodeAndRemovePosItem(item: PosCartItem) {
+        val current = _posState.value
+        _posState.value = current.copy(
+            cartItems = current.cartItems.filterNot { it.key == item.key },
+            lastRemovedItem = null
+        )
+        val hasExternalCode = item.scannedCode.isNotBlank() &&
+            !item.scannedCode.equals(item.uniqueCode, ignoreCase = true)
+        val ready = activeReadyState()
+        val prod = item.canonicalProductId?.let { id -> ready?.products?.firstOrNull { it.id == id } }
+        if (ready != null && prod != null && hasExternalCode) {
+            viewModelScope.launch {
+                repository.unlinkBarcodeFromProduct(
+                    household = ready.household,
+                    product = prod,
+                    externalCode = item.scannedCode,
+                    existingAliases = ready.aliases
+                ).fold(
+                    onSuccess = {
+                        _snackbarMessages.tryEmit("Código ${item.scannedCode} desvinculado de ${prod.name} e item removido.")
+                    },
+                    onFailure = { emitResultError(it, "Item removido, mas falhou ao desvincular o código na nuvem.") }
+                )
+            }
+        } else {
+            _snackbarMessages.tryEmit("${item.name} removido do carrinho.")
+        }
+    }
+
+    fun finalizePosCheckout(
+        storeNameOverride: String? = null,
+        notesOverride: String? = null,
+        nfceInput: String = ""
+    ) {
         val ready = activeReadyState() ?: return
         val current = _posState.value
         if (current.cartItems.isEmpty()) return
+
+        val trimmedNfce = nfceInput.trim()
+        val cleanKey = SefazPortals.extractAccessKey(trimmedNfce).orEmpty()
+        val cleanUrl = SefazPortals.sanitizeSefazUrl(trimmedNfce).orEmpty()
+        if (trimmedNfce.isNotBlank() && cleanKey.isBlank() && cleanUrl.isBlank()) {
+            _snackbarMessages.tryEmit("NFC-e inválida. Informe os 44 números ou link do QR Code, ou deixe em branco.")
+            return
+        }
+
+        val finalStore = (storeNameOverride ?: current.storeName).trim().ifBlank { "Supermercado" }
+        val finalNotes = (notesOverride ?: current.notes).trim()
+
         viewModelScope.launch {
             repository.finalizeMarketPosCheckout(
                 household = ready.household,
                 existingProducts = ready.products,
                 existingAliases = ready.aliases,
-                storeName = current.storeName,
-                notes = current.notes,
+                storeName = finalStore,
+                notes = finalNotes,
                 entries = current.cartItems.map { item ->
                     PosCheckoutEntry(
                         canonicalProductId = item.canonicalProductId,
+                        uniqueCode = item.uniqueCode,
                         scannedCode = item.scannedCode,
                         name = item.name,
                         unit = item.unit,
@@ -866,21 +1151,80 @@ class AstroViewModel(
                     )
                 },
                 saveToStock = current.saveToStock,
-                authorName = userName
+                authorName = userName,
+                nfceAccessKey = cleanKey,
+                nfceUrl = cleanUrl
             ).fold(
                 onSuccess = {
                     _posState.value = PosMarketState(saveToStock = current.saveToStock)
+                    val nfceNote = if (cleanKey.isNotBlank()) " com NFC-e vinculada" else ""
                     _snackbarMessages.tryEmit(
                         if (current.saveToStock) {
-                            "Compra finalizada! Itens salvos na nuvem e histórico financeiro atualizado."
+                            "Compra finalizada$nfceNote! Itens salvos na nuvem e histórico atualizado."
                         } else {
-                            "Compra registrada nas finanças sem alterar o saldo do estoque."
+                            "Compra registrada nas finanças$nfceNote sem alterar o saldo do estoque."
                         }
                     )
                 },
                 onFailure = { emitResultError(it, "Falha ao finalizar compra.") }
             )
         }
+    }
+
+    fun attachNfceToCheckout(
+        checkout: MarketCheckoutEntity,
+        rawNfceInput: String,
+        storeName: String,
+        notes: String
+    ) {
+        val ready = activeReadyState() ?: return
+        val trimmed = rawNfceInput.trim()
+        val key = SefazPortals.extractAccessKey(trimmed).orEmpty()
+        val url = SefazPortals.sanitizeSefazUrl(trimmed).orEmpty()
+        if (trimmed.isNotBlank() && key.isBlank() && url.isBlank()) {
+            _snackbarMessages.tryEmit("Chave NFC-e inválida. Informe os 44 números ou o link do QR Code.")
+            return
+        }
+        viewModelScope.launch {
+            repository.updateCheckoutProvenance(
+                household = ready.household,
+                checkoutId = checkout.id,
+                storeName = storeName,
+                notes = notes,
+                nfceAccessKey = key,
+                nfceUrl = url
+            ).fold(
+                onSuccess = {
+                    _snackbarMessages.tryEmit(
+                        if (key.isNotBlank() || url.isNotBlank()) {
+                            "Procedência e NFC-e vinculadas à compra!"
+                        } else {
+                            "Dados da compra atualizados!"
+                        }
+                    )
+                },
+                onFailure = { emitResultError(it, "Falha ao atualizar procedência da compra.") }
+            )
+        }
+    }
+
+    fun prefillNfceFromHistory(keyOrUrl: String) {
+        val trimmed = keyOrUrl.trim()
+        if (trimmed.isBlank()) return
+        val key = SefazPortals.extractAccessKey(trimmed)
+        val portal = SefazPortals.detectForInput(trimmed)
+        _nfceState.value = _nfceState.value.copy(
+            activeTab = 0,
+            inputQuery = trimmed,
+            detectedKey = key,
+            selectedPortal = portal,
+            activePortalUrl = SefazPortals.resolvePortalUrl(portal, key),
+            showWebPortal = false,
+            errorTitle = null,
+            errorMessage = null,
+            errorAction = NfceErrorAction.NONE,
+            statusMessage = "Nota carregada do histórico. Toque em Consultar / Extrair para ver ou importar os itens."
+        )
     }
 
     // ---- CATEGORIAS E MORADORES ----
@@ -1084,9 +1428,13 @@ class AstroViewModel(
                 errorAction = NfceErrorAction.NONE
             )
 
-            val scanResult = runCatching {
+            val scanResult = try {
                 withContext(Dispatchers.IO) { ReceiptImageProcessor.scanReceiptImage(context, imageUri) }
-            }.getOrNull()
+            } catch (_: Exception) {
+                null
+            } finally {
+                cleanupTempReceiptPhotos(context, imageUri)
+            }
 
             if (scanResult == null) {
                 _nfceState.value = _nfceState.value.copy(
@@ -1426,6 +1774,62 @@ class AstroViewModel(
         )
     }
 
+    private fun cleanupTempReceiptPhotos(context: Context, imageUri: Uri) {
+        runCatching {
+            val fileName = imageUri.lastPathSegment?.substringAfterLast('/')
+            if (!fileName.isNullOrBlank() && fileName.startsWith("cupom_")) {
+                File(context.cacheDir, fileName).delete()
+            }
+            val cutoff = System.currentTimeMillis() - 3_600_000L
+            context.cacheDir.listFiles { f ->
+                f.isFile && f.name.startsWith("cupom_") && f.lastModified() < cutoff
+            }?.forEach { it.delete() }
+        }
+    }
+
+    fun parseNfceXmlUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            _nfceState.value = _nfceState.value.copy(
+                isFetching = true,
+                statusMessage = "Lendo arquivo XML da nota...",
+                errorTitle = null,
+                errorMessage = null,
+                errorAction = NfceErrorAction.NONE
+            )
+            val xmlContent = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        val maxBytes = 2_000_000
+                        val buffer = ByteArray(8192)
+                        val out = java.io.ByteArrayOutputStream()
+                        var total = 0
+                        while (true) {
+                            val read = stream.read(buffer)
+                            if (read == -1) break
+                            total += read
+                            if (total > maxBytes) {
+                                return@runCatching null
+                            }
+                            out.write(buffer, 0, read)
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    }
+                }.getOrNull()
+            }
+            _nfceState.value = _nfceState.value.copy(isFetching = false)
+            if (xmlContent.isNullOrBlank()) {
+                _nfceState.value = _nfceState.value.copy(
+                    statusMessage = null,
+                    errorTitle = "Não foi possível ler o arquivo",
+                    errorMessage = "Escolha um arquivo XML válido da nota fiscal (até 2 MB).",
+                    errorAction = NfceErrorAction.TRY_PHOTO
+                )
+            } else {
+                parseNfceXmlContent(xmlContent)
+            }
+        }
+    }
+
     fun parseNfceXmlContent(xmlContent: String) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.Default) { NfceParser.parseNfceXml(xmlContent) }
@@ -1514,7 +1918,9 @@ class AstroViewModel(
                 items = state.parsedItems,
                 storeName = state.storeName,
                 defaultCategoryId = defaultCat,
-                authorName = userName
+                authorName = userName,
+                nfceAccessKey = state.detectedKey.orEmpty(),
+                nfceUrl = SefazPortals.sanitizeSefazUrl(state.inputQuery).orEmpty()
             ).fold(
                 onSuccess = { count ->
                     if (count > 0) {

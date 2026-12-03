@@ -17,9 +17,6 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 class ThemePreferencesRepository(private val context: Context) {
     private object Keys {
         val DARK_MODE = booleanPreferencesKey("dark_mode")
-        val IS_LOGGED_IN = booleanPreferencesKey("is_logged_in")
-        val USER_EMAIL = stringPreferencesKey("user_email")
-        val USER_NAME = stringPreferencesKey("user_name")
         val LAST_ACTIVITY_MILLIS = longPreferencesKey("last_activity_millis")
         val LOW_STOCK_NOTIFICATIONS_ENABLED = booleanPreferencesKey("low_stock_notifications_enabled")
         val LAST_LOW_STOCK_SIGNATURE = stringPreferencesKey("last_low_stock_signature")
@@ -30,18 +27,6 @@ class ThemePreferencesRepository(private val context: Context) {
 
     val isDarkMode: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[Keys.DARK_MODE] ?: false
-    }
-
-    val isLoggedIn: Flow<Boolean> = context.dataStore.data.map { prefs ->
-        prefs[Keys.IS_LOGGED_IN] ?: false
-    }
-
-    val userEmail: Flow<String> = context.dataStore.data.map { prefs ->
-        prefs[Keys.USER_EMAIL] ?: ""
-    }
-
-    val userName: Flow<String> = context.dataStore.data.map { prefs ->
-        prefs[Keys.USER_NAME] ?: ""
     }
 
     val lowStockNotificationsEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
@@ -110,25 +95,12 @@ class ThemePreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun getLastActivityMillis(): Long {
-        return context.dataStore.data.map { prefs ->
-            prefs[Keys.LAST_ACTIVITY_MILLIS] ?: 0L
-        }.first()
-    }
-
-    suspend fun signIn(email: String, name: String) {
+    suspend fun clearAllForAccountDeletion() {
         context.dataStore.edit { prefs ->
-            prefs[Keys.IS_LOGGED_IN] = true
-            prefs[Keys.USER_EMAIL] = email.trim()
-            prefs[Keys.USER_NAME] = name.trim().ifEmpty {
-                email.substringBefore("@").replaceFirstChar { it.uppercase() }
-            }
-        }
-    }
-
-    suspend fun signOut() {
-        context.dataStore.edit { prefs ->
-            prefs[Keys.IS_LOGGED_IN] = false
+            prefs.remove(Keys.LAST_ACTIVITY_MILLIS)
+            prefs.remove(Keys.LAST_LOW_STOCK_SIGNATURE)
+            prefs.remove(Keys.LAST_LOW_STOCK_NOTIFIED_MILLIS)
+            prefs.remove(Keys.DISMISSED_UPDATE_VERSION)
         }
     }
 }

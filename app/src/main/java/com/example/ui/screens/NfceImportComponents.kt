@@ -331,12 +331,12 @@ internal fun NfcePortalWebViewDialog(
         }
     }
 
-    LaunchedEffect(resolvedFallbackUrl, retryAttempt, rendererCrashed) {
-        while (!rendererCrashed) {
+    LaunchedEffect(resolvedFallbackUrl, retryAttempt, rendererCrashed, nfceState.showWebPortal, nfceState.parsedItems.isNotEmpty()) {
+        while (!rendererCrashed && nfceState.showWebPortal && nfceState.parsedItems.isEmpty()) {
             delay(1200L)
             if (webErrorMessage == null) {
                 webViewRef?.evaluateJavascript(SefazPortals.WEBVIEW_EXTRACTION_JS) { raw ->
-                    if (!raw.isNullOrBlank()) {
+                    if (!raw.isNullOrBlank() && raw != "null" && raw != "\"\"") {
                         onWebViewExtracted(raw, true)
                     }
                 }
@@ -687,7 +687,8 @@ internal fun NfcePortalWebViewDialog(
                     Button(
                         onClick = {
                             webViewRef?.evaluateJavascript(SefazPortals.WEBVIEW_EXTRACTION_JS) { raw ->
-                                onWebViewExtracted(raw.orEmpty(), false)
+                                val clean = raw?.takeUnless { it == "null" || it == "\"\"" }.orEmpty()
+                                onWebViewExtracted(clean, false)
                             }
                         },
                         enabled = !rendererCrashed && webViewRef != null,

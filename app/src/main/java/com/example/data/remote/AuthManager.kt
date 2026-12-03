@@ -16,6 +16,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
@@ -219,6 +220,94 @@ fun onGoogleSignInClicked(
         } catch (e: Exception) {
             Log.e(AUTH_TAG, "Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: "Falha ao entrar com Google. Verifique sua conexão.")
+        }
+    }
+}
+
+fun hasPasswordAuthProvider(): Boolean {
+    return Firebase.auth.currentUser?.providerData?.any {
+        it.providerId == EmailAuthProvider.PROVIDER_ID
+    } == true
+}
+
+fun hasGoogleAuthProvider(): Boolean {
+    return Firebase.auth.currentUser?.providerData?.any {
+        it.providerId == GoogleAuthProvider.PROVIDER_ID
+    } == true
+}
+
+fun reauthenticateWithPasswordForDeletion(
+    password: String,
+    scope: CoroutineScope,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit
+) {
+    val user = Firebase.auth.currentUser
+    val email = user?.email?.trim().orEmpty()
+    if (user == null || email.isBlank()) {
+        onError("Nenhuma conta com e-mail conectada para confirmar.")
+        return
+    }
+    if (password.isBlank()) {
+        onError("Digite sua senha atual para confirmar a exclusão.")
+        return
+    }
+    scope.launch {
+        try {
+            user.reauthenticate(EmailAuthProvider.getCredential(email, password)).await()
+            onSuccess()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Password reauth failed: ${(e as? FirebaseAuthException)?.errorCode ?: e.javaClass.simpleName}")
+            onError(mapFirebaseAuthError(e))
+        }
+    }
+}
+
+fun reauthenticateWithGoogleForDeletion(
+    context: Context,
+    credentialManager: CredentialManager,
+    scope: CoroutineScope,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit,
+    onCancelled: () -> Unit = {}
+) {
+    val user = Firebase.auth.currentUser
+    if (user == null) {
+        onError("Sessão expirada. Entre novamente para excluir a conta.")
+        return
+    }
+    val clientId = try {
+        context.getString(R.string.default_web_client_id)
+    } catch (_: Exception) {
+        onError("Configuração do Google Sign-In ausente (default_web_client_id).")
+        return
+    }
+    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+    val request = GetCredentialRequest.Builder()
+        .addCredentialOption(signInOption)
+        .build()
+
+    scope.launch {
+        try {
+            val activityContext = context.findActivity() ?: context
+            val cred = credentialManager.getCredential(activityContext, request).credential
+            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                user.reauthenticate(GoogleAuthProvider.getCredential(token, null)).await()
+                onSuccess()
+            } else {
+                onError("Tipo de credencial inesperado ao confirmar conta Google.")
+            }
+        } catch (e: GetCredentialCancellationException) {
+            Log.w(AUTH_TAG, "Google reauth cancelled: ${e.message}")
+            onCancelled()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(AUTH_TAG, "Google reauth failed", e)
+            onError(e.localizedMessage ?: "Não foi possível confirmar sua conta Google.")
         }
     }
 }

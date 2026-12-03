@@ -140,6 +140,9 @@ service cloud.firestore {
              data.itemCount is int && data.itemCount >= 0 &&
              data.savedToStock is bool &&
              data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100 &&
+             (!('nfceAccessKey' in data) || (data.nfceAccessKey is string && (data.nfceAccessKey.size() == 0 || (data.nfceAccessKey.size() == 44 && data.nfceAccessKey.matches('^[0-9]{44}$'))))) &&
+             (!('nfceUrl' in data) || (data.nfceUrl is string && data.nfceUrl.size() <= 600)) &&
+             (!('itemsSummaryJson' in data) || (data.itemsSummaryJson is string && data.itemsSummaryJson.size() <= 20000)) &&
              data.timestampMillis is int && data.timestampMillis >= 0;
     }
 
@@ -450,7 +453,7 @@ service cloud.firestore {
                          incoming().householdId == householdId &&
                          request.auth.uid in incoming().memberUids &&
                          incoming().keys().hasAll(['householdId', 'memberUids', 'localId', 'storeName', 'notes', 'totalAmount', 'itemCount', 'savedToStock', 'authorName', 'timestampMillis', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['householdId', 'memberUids', 'localId', 'storeName', 'notes', 'totalAmount', 'itemCount', 'savedToStock', 'authorName', 'timestampMillis', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['householdId', 'memberUids', 'localId', 'storeName', 'notes', 'totalAmount', 'itemCount', 'savedToStock', 'authorName', 'nfceAccessKey', 'nfceUrl', 'itemsSummaryJson', 'timestampMillis', 'createdAt', 'updatedAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidMarketCheckout(incoming()) &&
@@ -464,8 +467,17 @@ service cloud.firestore {
                          incoming().localId == existing().localId &&
                          incoming().createdAt == existing().createdAt &&
                          isValidTimestamp(incoming().updatedAt) &&
-                         isHouseholdMember(householdId) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']);
+                         (
+                           (
+                             request.auth.uid in existing().memberUids &&
+                             incoming().memberUids == existing().memberUids &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'notes', 'nfceAccessKey', 'nfceUrl', 'updatedAt'])
+                           ) ||
+                           (
+                             isHouseholdMember(householdId) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+                           )
+                         );
 
         allow delete: if isSignedIn() && isValidId(householdId) && isValidId(checkoutId) && request.auth.uid in existing().memberUids;
       }

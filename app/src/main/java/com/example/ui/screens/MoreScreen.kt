@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.HomeWork
 import androidx.compose.material.icons.rounded.PersonOutline
+import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Share
@@ -120,6 +121,7 @@ fun MoreScreen(
     onRestoreBackup: (Uri) -> Unit,
     onBuildDiagnosticReport: () -> String,
     onSignOut: () -> Unit,
+    onDeleteAccount: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
@@ -129,6 +131,8 @@ fun MoreScreen(
     var showJoinHouseholdDialog by remember { mutableStateOf(false) }
     var showRenameHouseholdDialog by remember { mutableStateOf(false) }
     var showCreateHouseholdDialog by remember { mutableStateOf(false) }
+    var showPrivacyPolicyDialog by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
 
     pendingDeleteCategory?.let { cat ->
         ConfirmationDialog(
@@ -204,6 +208,23 @@ fun MoreScreen(
         )
     }
 
+    if (showPrivacyPolicyDialog) {
+        PrivacyPolicyDialog(
+            onDismiss = { showPrivacyPolicyDialog = false }
+        )
+    }
+
+    if (showDeleteAccountDialog) {
+        DeleteAccountDialog(
+            isDeleting = uiState.isDeletingAccount,
+            onConfirmDeleteAfterReauth = {
+                showDeleteAccountDialog = false
+                onDeleteAccount()
+            },
+            onDismiss = { showDeleteAccountDialog = false }
+        )
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Text(
@@ -273,7 +294,9 @@ fun MoreScreen(
                 onExportBackup = onExportBackup,
                 onRequestRestoreBackup = { uri -> pendingRestoreUri = uri },
                 onBuildDiagnosticReport = onBuildDiagnosticReport,
-                onSignOut = onSignOut
+                onSignOut = onSignOut,
+                onOpenPrivacyPolicy = { showPrivacyPolicyDialog = true },
+                onOpenDeleteAccount = { showDeleteAccountDialog = true }
             )
         }
     }
@@ -519,7 +542,9 @@ private fun UsersAndSettingsTab(
     onExportBackup: (Uri) -> Unit,
     onRequestRestoreBackup: (Uri) -> Unit,
     onBuildDiagnosticReport: () -> String,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onOpenPrivacyPolicy: () -> Unit,
+    onOpenDeleteAccount: () -> Unit
 ) {
     val extended = AstroTheme.extended
     val context = LocalContext.current
@@ -661,7 +686,7 @@ private fun UsersAndSettingsTab(
                                 style = MaterialTheme.typography.bodyLarge
                             )
                             Text(
-                                text = "Notificação simples para lembrar itens não repostos (exceto Consumo Único).",
+                                text = "Verifica toda semana em segundo plano itens abaixo do mínimo (exceto Consumo Único).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -768,7 +793,8 @@ private fun UsersAndSettingsTab(
                                                     ClipData.newPlainText("Código AstroGestão", uiState.householdInviteCode)
                                                 )
                                                 Toast.makeText(context, "Código copiado!", Toast.LENGTH_SHORT).show()
-                                            }
+                                            },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
                                         ) {
                                             Icon(Icons.Rounded.ContentCopy, contentDescription = "Copiar código")
                                         }
@@ -782,14 +808,16 @@ private fun UsersAndSettingsTab(
                                                     )
                                                 }
                                                 context.startActivity(Intent.createChooser(shareIntent, "Convidar família"))
-                                            }
+                                            },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
                                         ) {
                                             Icon(Icons.Rounded.Share, contentDescription = "Compartilhar código")
                                         }
                                         if (uiState.isHouseholdOwner) {
                                             IconButton(
                                                 onClick = onRegenerateInviteCode,
-                                                enabled = !uiState.isSyncingWorkspace
+                                                enabled = !uiState.isSyncingWorkspace,
+                                                modifier = Modifier.minimumInteractiveComponentSize()
                                             ) {
                                                 Icon(Icons.Rounded.Refresh, contentDescription = "Gerar novo código")
                                             }
@@ -928,7 +956,7 @@ private fun UsersAndSettingsTab(
                                     ) {
                                         Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Baixar v${updateInfo.latestVersionName}")
+                                        Text("Atualizar na Play Store (v${updateInfo.latestVersionName})")
                                     }
                                 }
                             }
@@ -973,13 +1001,55 @@ private fun UsersAndSettingsTab(
         }
 
         item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, extended.borderSubtle)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.section_privacy_account),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    OutlinedButton(
+                        onClick = onOpenPrivacyPolicy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("privacy_policy_button")
+                    ) {
+                        Icon(Icons.Rounded.Policy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_privacy_policy))
+                    }
+                    OutlinedButton(
+                        onClick = onOpenDeleteAccount,
+                        enabled = !uiState.isDeletingAccount,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = extended.negative),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("delete_account_button")
+                    ) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_delete_account))
+                    }
+                }
+            }
+        }
+
+        item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Moradores & Operadores",
+                    text = "Operadores para auditoria (local)",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -1021,8 +1091,11 @@ private fun UsersAndSettingsTab(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (uiState.users.size > 1 && user.email != uiState.userEmail) {
-                        IconButton(onClick = { onDeleteUser(user) }) {
+                    if (uiState.users.size > 1 && (user.email.isBlank() || !user.email.equals(uiState.userEmail, ignoreCase = true))) {
+                        IconButton(
+                            onClick = { onDeleteUser(user) },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
                             Icon(
                                 Icons.Rounded.DeleteOutline,
                                 contentDescription = stringResource(R.string.action_delete),

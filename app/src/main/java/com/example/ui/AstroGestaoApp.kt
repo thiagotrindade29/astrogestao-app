@@ -77,7 +77,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -114,9 +113,7 @@ import com.example.ui.theme.AstroTheme
 import com.example.ui.viewmodel.AstroViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
 object AstroRoutes {
     const val ROUTE_HOME = "home"
@@ -194,16 +191,8 @@ fun AstroGestaoApp(app: AstroGestaoApplication) {
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    // Sempre iniciar na tela de login ao abrir o aplicativo:
-    // limpa qualquer sessão persistida antes que listeners do Firestore sejam ativados.
-    LaunchedEffect(isSessionUnlocked) {
-        if (!isSessionUnlocked && auth.currentUser != null) {
-            withContext(NonCancellable) {
-                runCatching { credentialManager.clearCredentialState(ClearCredentialStateRequest()) }
-                auth.signOut()
-            }
-        }
-    }
+    // Mantém o desbloqueio da UI na tela de login sem destruir o token de segundo plano
+    // (permite que o WorkManager execute o lembrete semanal enquanto a sessão existir).
 
     AstroGestaoTheme(darkTheme = isDarkMode) {
         val currentUser = firebaseUser
@@ -282,10 +271,14 @@ private fun AuthenticatedAstroContent(
         }
     }
 
+    val lowStockSignatureKey = remember(uiState.lowStockProducts) {
+        uiState.lowStockProducts.joinToString(",") { "${it.id}:${it.quantity}" }
+    }
+
     LaunchedEffect(
         uiState.isLoading,
         uiState.householdId,
-        uiState.lowStockProducts,
+        lowStockSignatureKey,
         uiState.lowStockNotificationsEnabled
     ) {
         if (!uiState.isLoading && uiState.householdId.isNotBlank()) {
@@ -712,15 +705,26 @@ private fun AuthenticatedAstroContent(
                                 onAddExistingProduct = { prod ->
                                     viewModel.addProductToPosCart(prod)
                                 },
+                                onConfirmScaleMatch = viewModel::confirmScaleMatchToCart,
+                                onDismissPendingScaleMatch = viewModel::dismissPendingScaleMatch,
                                 onLinkCodeToExisting = viewModel::linkScannedCodeToExistingProduct,
                                 onCreateOrResolveNewItem = viewModel::resolveOrAddNewItemToPosCart,
                                 onDismissUnmatchedCode = viewModel::dismissUnmatchedCode,
                                 onLoadLowStock = viewModel::loadLowStockIntoPosCart,
                                 onUpdateItemQty = viewModel::updatePosItemQuantity,
                                 onUpdateItemPrice = viewModel::updatePosItemPrice,
+                                onUpdateItemDetails = viewModel::updatePosCartItemDetails,
                                 onRemoveItem = viewModel::removePosItem,
+                                onUnlinkAndRemoveItem = viewModel::unlinkBarcodeAndRemovePosItem,
+                                onUndoRemoveItem = viewModel::undoRemovePosItem,
+                                onDismissUndoRemove = viewModel::dismissLastRemovedItem,
                                 onFinalizeCheckout = viewModel::finalizePosCheckout,
+                                onUpdateCheckoutProvenance = viewModel::attachNfceToCheckout,
                                 onOpenNfceImport = {
+                                    navController.navigate(AstroRoutes.ROUTE_NFCE_IMPORT)
+                                },
+                                onOpenNfceWithKey = { keyOrUrl ->
+                                    viewModel.prefillNfceFromHistory(keyOrUrl)
                                     navController.navigate(AstroRoutes.ROUTE_NFCE_IMPORT)
                                 }
                             )
@@ -729,12 +733,18 @@ private fun AuthenticatedAstroContent(
                         composable(AstroRoutes.ROUTE_FINANCE) {
                             FinanceScreen(
                                 uiState = uiState,
-                                onOpenCatalog = { navigateTab(AstroRoutes.ROUTE_PRODUCTS) }
+                                onOpenCatalog = { navigateTab(AstroRoutes.ROUTE_PRODUCTS) },
+                                onUpdateCheckoutProvenance = viewModel::attachNfceToCheckout,
+                                onOpenNfceWithKey = { keyOrUrl ->
+                                    viewModel.prefillNfceFromHistory(keyOrUrl)
+                                    navController.navigate(AstroRoutes.ROUTE_NFCE_IMPORT)
+                                }
                             )
                         }
 
                         composable(AstroRoutes.ROUTE_MORE) {
                             val appContext = LocalContext.current
+                            val deletedAccountNotice = stringResource(R.string.account_deleted_notice)
                             MoreScreen(
                                 uiState = uiState,
                                 initialTab = moreInitialTab,
@@ -767,7 +777,12 @@ private fun AuthenticatedAstroContent(
                                 onExportBackup = { uri -> viewModel.exportBackupToUri(appContext, uri) },
                                 onRestoreBackup = { uri -> viewModel.importBackupFromUri(appContext, uri) },
                                 onBuildDiagnosticReport = viewModel::buildDiagnosticReport,
-                                onSignOut = onUserSignOut
+                                onSignOut = onUserSignOut,
+                                onDeleteAccount = {
+                                    viewModel.deleteAccountAndCloudData(appContext) {
+                                        onSignOut(deletedAccountNotice)
+                                    }
+                                }
                             )
                         }
 
@@ -788,7 +803,7 @@ private fun AuthenticatedAstroContent(
                                 onConsultInput = viewModel::consultNfceInput,
                                 onOpenPortal = viewModel::openRegionalPortal,
                                 onDismissWebPortal = viewModel::dismissWebPortal,
-                                onXmlLoaded = viewModel::parseNfceXmlContent,
+                                onXmlUriLoaded = { uri -> viewModel.parseNfceXmlUri(appContext, uri) },
                                 onWebViewExtracted = { raw, isAuto ->
                                     viewModel.applyWebViewExtractedJson(raw, isAuto)
                                 },

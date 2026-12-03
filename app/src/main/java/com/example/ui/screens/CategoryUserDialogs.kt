@@ -14,10 +14,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -27,18 +36,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.data.local.CategoryEntity
+import com.example.data.remote.hasGoogleAuthProvider
+import com.example.data.remote.hasPasswordAuthProvider
+import com.example.data.remote.reauthenticateWithGoogleForDeletion
+import com.example.data.remote.reauthenticateWithPasswordForDeletion
 
 private val categoryColorPalette = listOf(
     0xFF5B3DF5L,
@@ -382,3 +401,219 @@ fun HouseholdNameDialog(
         }
     )
 }
+
+@Composable
+fun PrivacyPolicyDialog(
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("privacy_policy_dialog"),
+        title = {
+            Text(
+                text = stringResource(R.string.action_privacy_policy),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.privacy_policy_summary),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = "• Dados sincronizados: perfil básico (nome e e-mail), categorias, produtos, movimentações e histórico de compras ficam isolados por casa no Firebase Firestore.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "• Câmera e arquivos: a leitura de códigos de barras, QR Codes NFC-e e fotos de cupons fiscais ocorre no aparelho, sem envio de imagens para servidores externos.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "• Acesso familiar: somente pessoas com o Código de Convite da Família acessam os itens da casa compartilhada.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "• Controle e exclusão: você pode exportar backup JSON ou excluir permanentemente sua conta e seus dados a qualquer momento em Mais > Privacidade & Conta.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text("Entendi")
+            }
+        }
+    )
+}
+
+@Composable
+fun DeleteAccountDialog(
+    isDeleting: Boolean,
+    onConfirmDeleteAfterReauth: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    val hasPassword = remember { hasPasswordAuthProvider() }
+    val hasGoogle = remember { hasGoogleAuthProvider() }
+
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var isReauthenticating by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    val busy = isReauthenticating || isDeleting
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        modifier = Modifier.testTag("delete_account_dialog"),
+        title = {
+            Text(
+                text = "Excluir conta permanentemente",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Esta ação apagará seu perfil, as casas onde você é administrador e desconectará você dos espaços compartilhados permanentemente. Não é possível desfazer.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (hasPassword) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = {
+                            password = it
+                            errorText = null
+                        },
+                        enabled = !busy,
+                        label = { Text("Senha atual para confirmar") },
+                        singleLine = true,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showPassword) "Ocultar senha" else "Mostrar senha"
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("delete_account_password_input")
+                    )
+                }
+                if (hasGoogle) {
+                    OutlinedButton(
+                        onClick = {
+                            errorText = null
+                            isReauthenticating = true
+                            reauthenticateWithGoogleForDeletion(
+                                context = context,
+                                credentialManager = credentialManager,
+                                scope = scope,
+                                onSuccess = {
+                                    isReauthenticating = false
+                                    onConfirmDeleteAfterReauth()
+                                },
+                                onError = { msg ->
+                                    isReauthenticating = false
+                                    errorText = msg
+                                },
+                                onCancelled = {
+                                    isReauthenticating = false
+                                }
+                            )
+                        },
+                        enabled = !busy,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("confirm_delete_google_button")
+                    ) {
+                        Text("Confirmar com Google e Excluir")
+                    }
+                }
+                if (busy) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = "Excluindo conta e dados...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                errorText?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (hasPassword || !hasGoogle) {
+                Button(
+                    onClick = {
+                        errorText = null
+                        if (hasPassword) {
+                            isReauthenticating = true
+                            reauthenticateWithPasswordForDeletion(
+                                password = password,
+                                scope = scope,
+                                onSuccess = {
+                                    isReauthenticating = false
+                                    onConfirmDeleteAfterReauth()
+                                },
+                                onError = { msg ->
+                                    isReauthenticating = false
+                                    errorText = msg
+                                }
+                            )
+                        } else {
+                            onConfirmDeleteAfterReauth()
+                        }
+                    },
+                    enabled = !busy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_account_button")
+                ) {
+                    Text("Confirmar e Excluir")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !busy
+            ) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
+}
+

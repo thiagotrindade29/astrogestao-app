@@ -19,13 +19,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ShoppingCart
+import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -37,6 +41,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,15 +59,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.MarketCheckoutEntity
 import com.example.data.local.ProductEntity
 import com.example.data.repository.ProductMatcher
 import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.CategoryPill
 import com.example.ui.components.formatBrl
+import com.example.ui.components.formatDateTimeBr
 import com.example.ui.components.formatQty
 import com.example.ui.theme.AstroTheme
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.viewmodel.AstroUiState
+import com.example.ui.viewmodel.PosCartItem
 import com.example.ui.viewmodel.PosMarketState
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -76,21 +84,40 @@ fun MarketModeScreen(
     onToggleSaveToStock: (Boolean) -> Unit,
     onBarcodeScanned: (String) -> Unit,
     onAddExistingProduct: (ProductEntity) -> Unit,
+    onConfirmScaleMatch: (product: ProductEntity, scannedCode: String, unit: String, qty: Double, unitPrice: Double) -> Unit,
+    onDismissPendingScaleMatch: () -> Unit,
     onLinkCodeToExisting: (ProductEntity, String) -> Unit,
     onCreateOrResolveNewItem: (scannedCode: String, name: String, unit: String, unitPrice: Double, qty: Double, categoryId: Long?) -> Unit,
     onDismissUnmatchedCode: () -> Unit,
     onLoadLowStock: () -> Unit,
     onUpdateItemQty: (key: String, qty: Double) -> Unit,
     onUpdateItemPrice: (key: String, price: Double) -> Unit,
+    onUpdateItemDetails: (
+        key: String,
+        name: String,
+        unit: String,
+        qty: Double,
+        price: Double,
+        categoryId: Long?,
+        alsoUpdateCatalog: Boolean
+    ) -> Unit,
     onRemoveItem: (key: String) -> Unit,
-    onFinalizeCheckout: () -> Unit,
+    onUnlinkAndRemoveItem: (PosCartItem) -> Unit,
+    onUndoRemoveItem: () -> Unit,
+    onDismissUndoRemove: () -> Unit,
+    onFinalizeCheckout: (storeName: String, notes: String, nfceInput: String) -> Unit,
+    onUpdateCheckoutProvenance: (checkout: MarketCheckoutEntity, nfceInput: String, storeName: String, notes: String) -> Unit,
     onOpenNfceImport: () -> Unit,
+    onOpenNfceWithKey: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val extended = AstroTheme.extended
     val lowStock = uiState.lowStockProducts
     var showScanner by remember { mutableStateOf(false) }
+    var editingCartItem by remember { mutableStateOf<PosCartItem?>(null) }
+    var showFinalizeDialog by remember { mutableStateOf(false) }
+    var selectedCheckoutId by remember { mutableStateOf<Long?>(null) }
 
     if (showScanner) {
         BarcodeScannerDialog(
@@ -102,9 +129,26 @@ fun MarketModeScreen(
         )
     }
 
+    posState.pendingScaleMatch?.let { scaleMatch ->
+        ScaleBarcodeConfirmDialog(
+            pendingMatch = scaleMatch,
+            onConfirm = { unit, qty, unitPrice ->
+                onConfirmScaleMatch(
+                    scaleMatch.product,
+                    scaleMatch.parsedScale.fullCode,
+                    unit,
+                    qty,
+                    unitPrice
+                )
+            },
+            onDismiss = onDismissPendingScaleMatch
+        )
+    }
+
     posState.unmatchedScannedCode?.let { scannedCode ->
         UnmatchedBarcodeDialog(
             scannedCode = scannedCode,
+            scaleInfo = posState.unmatchedScaleInfo,
             products = uiState.products,
             categories = uiState.categories,
             onLinkExisting = { existingProd -> onLinkCodeToExisting(existingProd, scannedCode) },
@@ -113,6 +157,47 @@ fun MarketModeScreen(
             },
             onDismiss = onDismissUnmatchedCode
         )
+    }
+
+    editingCartItem?.let { target ->
+        PosCartItemEditDialog(
+            item = target,
+            categories = uiState.categories,
+            onSave = { name, unit, qty, price, categoryId, alsoUpdateCatalog ->
+                onUpdateItemDetails(target.key, name, unit, qty, price, categoryId, alsoUpdateCatalog)
+                editingCartItem = null
+            },
+            onUnlinkAndRemove = {
+                onUnlinkAndRemoveItem(target)
+                editingCartItem = null
+            },
+            onDismiss = { editingCartItem = null }
+        )
+    }
+
+    if (showFinalizeDialog) {
+        FinalizeCheckoutDialog(
+            posState = posState,
+            onConfirm = { store, notes, nfceInput ->
+                showFinalizeDialog = false
+                onFinalizeCheckout(store, notes, nfceInput)
+            },
+            onDismiss = { showFinalizeDialog = false }
+        )
+    }
+
+    selectedCheckoutId?.let { ckId ->
+        val checkout = uiState.checkouts.firstOrNull { it.id == ckId }
+        if (checkout != null) {
+            CheckoutDetailDialog(
+                checkout = checkout,
+                onUpdateProvenance = onUpdateCheckoutProvenance,
+                onOpenNfceWithKey = onOpenNfceWithKey,
+                onDismiss = { selectedCheckoutId = null }
+            )
+        } else {
+            selectedCheckoutId = null
+        }
     }
 
     val searchQ = posState.searchQuery.trim()
@@ -179,7 +264,7 @@ fun MarketModeScreen(
                                 onClick = {
                                     val shareLines = if (posState.cartItems.isNotEmpty()) {
                                         posState.cartItems.joinToString("\n") {
-                                            "• ${it.name} (${it.uniqueCode}): ${formatQty(it.quantity)} ${it.unit} — ${formatBrl(it.subtotal)}"
+                                            "• ${it.name} (${it.uniqueCode}): ${formatQty(it.quantity)} ${it.normalizedUnit} — ${formatBrl(it.subtotal)}"
                                         }
                                     } else {
                                         lowStock.joinToString("\n") {
@@ -215,7 +300,6 @@ fun MarketModeScreen(
                             Text(stringResource(R.string.action_import_nfce))
                         }
 
-                        // Shown in header only when cart is non-empty so empty-cart card stays the sole quick-restock CTA
                         if (posState.cartItems.isNotEmpty() && lowStock.isNotEmpty()) {
                             Surface(
                                 shape = MaterialTheme.shapes.small,
@@ -417,7 +501,7 @@ fun MarketModeScreen(
                                             }
                                         }
                                         Text(
-                                            text = "+ ${formatBrl(prod.unitPrice)}",
+                                            text = "+ ${formatBrl(prod.unitPrice)}/${prod.unit}",
                                             style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
                                             color = extended.positive
                                         )
@@ -445,6 +529,52 @@ fun MarketModeScreen(
                                         color = MaterialTheme.colorScheme.primary,
                                         fontWeight = FontWeight.SemiBold
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            posState.lastRemovedItem?.let { removed ->
+                item(key = "undo_banner") {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        border = BorderStroke(1.dp, extended.borderSubtle),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("market_undo_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Removido: ${removed.name}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = onUndoRemoveItem,
+                                    modifier = Modifier.testTag("market_undo_remove_button")
+                                ) {
+                                    Icon(Icons.Rounded.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Desfazer")
+                                }
+                                IconButton(
+                                    onClick = onDismissUndoRemove,
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Dispensar aviso", modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -518,8 +648,114 @@ fun MarketModeScreen(
                         category = item.categoryId?.let { uiState.categoryMap[it] },
                         onQtyChange = { onUpdateItemQty(item.key, it) },
                         onPriceChange = { onUpdateItemPrice(item.key, it) },
+                        onEdit = { editingCartItem = item },
                         onRemove = { onRemoveItem(item.key) }
                     )
+                }
+            }
+
+            if (uiState.checkouts.isNotEmpty()) {
+                item(key = "recent_checkouts_history") {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("market_recent_checkouts_card"),
+                        shape = MaterialTheme.shapes.medium,
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, extended.borderSubtle)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Compras Recentes & Notas",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Toque em uma compra para ver itens ou vincular a NFC-e",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = extended.borderSubtle)
+
+                            uiState.checkouts.take(5).forEach { ck ->
+                                val hasNfce = ck.nfceAccessKey.isNotBlank() || ck.nfceUrl.isNotBlank()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { selectedCheckoutId = ck.id }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp)
+                                        .testTag("market_checkout_history_${ck.id}"),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text(
+                                            text = "${ck.storeName} • ${ck.itemCount} ${if (ck.itemCount == 1) "item" else "itens"}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = formatDateTimeBr(ck.timestampMillis),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = if (hasNfce) {
+                                                extended.positive.copy(alpha = 0.14f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceVariant
+                                            }
+                                        ) {
+                                            Text(
+                                                text = if (ck.nfceAccessKey.isNotBlank()) {
+                                                    "NFC-e ••••${ck.nfceAccessKey.takeLast(4)}"
+                                                } else if (ck.nfceUrl.isNotBlank()) {
+                                                    "NFC-e vinculada"
+                                                } else {
+                                                    "Sem NFC-e • Vincular"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (hasNfce) extended.positive else MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = formatBrl(ck.totalAmount),
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = extended.positive
+                                    )
+                                }
+                                HorizontalDivider(color = extended.borderSubtle.copy(alpha = 0.5f))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -528,7 +764,7 @@ fun MarketModeScreen(
             PosCheckoutBar(
                 posState = posState,
                 onToggleSaveToStock = onToggleSaveToStock,
-                onFinalizeCheckout = onFinalizeCheckout
+                onFinalizeCheckout = { showFinalizeDialog = true }
             )
         }
     }

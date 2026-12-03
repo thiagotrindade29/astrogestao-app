@@ -82,7 +82,7 @@ fun formatBrl(amount: Double): String {
 
 fun formatQty(qty: Double): String {
     val symbols = DecimalFormatSymbols(ptBrLocale)
-    val df = DecimalFormat("#,##0.##", symbols)
+    val df = DecimalFormat("#,##0.###", symbols)
     return df.format(qty)
 }
 

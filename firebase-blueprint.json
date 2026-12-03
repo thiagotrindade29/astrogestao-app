@@ -527,6 +527,18 @@
           "type": "string",
           "description": "Name of the shopper."
         },
+        "nfceAccessKey": {
+          "type": "string",
+          "description": "Optional 44-digit NFC-e / NF-e access key linked to this checkout."
+        },
+        "nfceUrl": {
+          "type": "string",
+          "description": "Optional sanitized SEFAZ QR Code consultation URL."
+        },
+        "itemsSummaryJson": {
+          "type": "string",
+          "description": "Compact bounded JSON array capturing purchased items, quantities, units, and prices for receipt provenance."
+        },
         "timestampMillis": {
           "type": "integer",
           "description": "Display checkout epoch milliseconds."

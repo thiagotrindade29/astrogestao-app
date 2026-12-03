@@ -203,6 +203,9 @@ data class MarketCheckoutDoc(
     val itemCount: Int = 0,
     val savedToStock: Boolean = true,
     val authorName: String = "Morador",
+    val nfceAccessKey: String = "",
+    val nfceUrl: String = "",
+    val itemsSummaryJson: String = "",
     val timestampMillis: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -215,6 +218,9 @@ data class MarketCheckoutDoc(
         itemCount = itemCount,
         savedToStock = savedToStock,
         authorName = authorName,
+        nfceAccessKey = nfceAccessKey,
+        nfceUrl = nfceUrl,
+        itemsSummaryJson = itemsSummaryJson,
         timestampMillis = timestampMillis
     )
 }

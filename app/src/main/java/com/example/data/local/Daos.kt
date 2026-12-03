@@ -122,4 +122,7 @@ interface HouseholdUserDao {
 
     @Query("DELETE FROM household_users WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM household_users")
+    suspend fun deleteAll()
 }

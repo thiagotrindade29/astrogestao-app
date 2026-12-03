@@ -111,6 +111,9 @@ data class MarketCheckoutEntity(
     val itemCount: Int,
     val savedToStock: Boolean,
     val authorName: String,
+    val nfceAccessKey: String = "",
+    val nfceUrl: String = "",
+    val itemsSummaryJson: String = "",
     val timestampMillis: Long = System.currentTimeMillis()
 )
 

@@ -13,11 +13,29 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.local.CategoryEntity
 import com.example.data.local.ProductEntity
 import com.example.ui.components.formatQty
 
 object LowStockReminderPolicy {
     const val REMINDER_COOLDOWN_MS: Long = 12L * 60L * 60L * 1000L
+
+    fun filterLowStockForRestock(
+        products: List<ProductEntity>,
+        categories: List<CategoryEntity>
+    ): List<ProductEntity> {
+        val singleConsumptionCategoryIds = categories
+            .asSequence()
+            .filter { it.singleConsumption }
+            .map { it.id }
+            .toSet()
+        return products
+            .filter { product ->
+                product.isLowStock &&
+                    (product.categoryId == null || product.categoryId !in singleConsumptionCategoryIds)
+            }
+            .sortedBy { it.quantity }
+    }
 
     fun buildSignature(lowStockProducts: List<ProductEntity>): String {
         if (lowStockProducts.isEmpty()) return ""
