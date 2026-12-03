@@ -41,6 +41,12 @@ service cloud.firestore {
              request.auth.uid in get(/databases/$(database)/documents/households/$(householdId)).data.memberUids;
     }
 
+    function isCurrentHouseholdOwner(householdId) {
+      return householdId is string &&
+             exists(/databases/$(database)/documents/households/$(householdId)) &&
+             get(/databases/$(database)/documents/households/$(householdId)).data.ownerUid == request.auth.uid;
+    }
+
     // ---- VALIDATION HELPERS (ANTI-UPDATE-GAP) ----
     function isValidUserProfile(data) {
       return isValidId(data.uid) &&
@@ -200,14 +206,18 @@ service cloud.firestore {
       allow update: if isSignedIn() &&
                        isValidInviteCode(inviteCode) &&
                        isValidHouseholdInvite(incoming()) &&
-                       existing().ownerUid == request.auth.uid &&
+                       (existing().ownerUid == request.auth.uid || isCurrentHouseholdOwner(existing().householdId)) &&
                        incoming().ownerUid == existing().ownerUid &&
                        incoming().householdId == existing().householdId &&
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['householdName', 'updatedAt']);
 
-      allow delete: if isSignedIn() && isValidInviteCode(inviteCode) && existing().ownerUid == request.auth.uid;
+      // O dono atual da casa também pode apagar: depois de uma transferência de posse,
+      // o convite antigo continua com o ownerUid de quem saiu.
+      allow delete: if isSignedIn() &&
+                       isValidInviteCode(inviteCode) &&
+                       (existing().ownerUid == request.auth.uid || isCurrentHouseholdOwner(existing().householdId));
     }
 
     // ---- 3. HOUSEHOLD WORKSPACES & SHARED SUBCOLLECTIONS ----
@@ -229,7 +239,6 @@ service cloud.firestore {
       allow update: if isSignedIn() &&
                        isValidId(householdId) &&
                        isValidHousehold(incoming()) &&
-                       incoming().ownerUid == existing().ownerUid &&
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt) &&
                        (
@@ -260,6 +269,16 @@ service cloud.firestore {
                            existing().memberUids.hasAll(incoming().memberUids) &&
                            incoming().memberUids.size() == existing().memberUids.size() - 1 &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+                         ) ||
+                         // Action: Owner leaves (account deletion) and hands the household to a remaining member
+                         (
+                           request.auth.uid == existing().ownerUid &&
+                           !(request.auth.uid in incoming().memberUids) &&
+                           incoming().ownerUid != existing().ownerUid &&
+                           incoming().ownerUid in incoming().memberUids &&
+                           existing().memberUids.hasAll(incoming().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'memberUids', 'updatedAt'])
                          )
                        );
 

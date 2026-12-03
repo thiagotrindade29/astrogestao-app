@@ -490,7 +490,7 @@ fun DeleteAccountDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Esta ação apagará seu perfil, as casas onde você é administrador e desconectará você dos espaços compartilhados permanentemente. Não é possível desfazer.",
+                    text = "Esta ação apaga seu perfil e tira você de todas as casas. Casas onde você mora sozinho são apagadas com todos os dados. Nas casas que você administra e têm outros moradores, a administração passa para o morador mais antigo e o estoque e o histórico continuam com eles. Não é possível desfazer.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
