@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.TrendingDown
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -467,14 +468,25 @@ internal fun PosCheckoutBar(
                 }
                 Button(
                     onClick = onFinalizeCheckout,
+                    enabled = !posState.isFinalizing,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                     modifier = Modifier
                         .height(48.dp)
                         .testTag("market_checkout_button")
                 ) {
-                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.market_checkout_button))
+                    if (posState.isFinalizing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Salvando...")
+                    } else {
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.market_checkout_button))
+                    }
                 }
             }
         }
@@ -1338,7 +1350,7 @@ internal fun FinalizeCheckoutDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(storeName, notes, nfceInput) },
-                enabled = isNfceValid,
+                enabled = isNfceValid && !posState.isFinalizing,
                 modifier = Modifier.testTag("finalize_confirm_button")
             ) {
                 Text("Confirmar e Finalizar")
