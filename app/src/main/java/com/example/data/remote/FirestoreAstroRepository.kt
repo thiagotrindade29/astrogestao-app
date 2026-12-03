@@ -180,7 +180,6 @@ class FirestoreAstroRepository(
         val path = "households/$householdId/members"
         emitAll(
             db.collection("households").document(householdId).collection("members")
-                .whereArrayContains("memberUids", uid)
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(HouseholdMemberDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -196,7 +195,6 @@ class FirestoreAstroRepository(
         val path = "households/$householdId/categories"
         emitAll(
             db.collection("households").document(householdId).collection("categories")
-                .whereArrayContains("memberUids", uid)
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(CategoryDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -212,7 +210,6 @@ class FirestoreAstroRepository(
         val path = "households/$householdId/products"
         emitAll(
             db.collection("households").document(householdId).collection("products")
-                .whereArrayContains("memberUids", uid)
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(ProductDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -228,7 +225,6 @@ class FirestoreAstroRepository(
         val path = "households/$householdId/productAliases"
         emitAll(
             db.collection("households").document(householdId).collection("productAliases")
-                .whereArrayContains("memberUids", uid)
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(ProductAliasDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -243,7 +239,6 @@ class FirestoreAstroRepository(
         val path = "households/$householdId/stockMovements"
         emitAll(
             db.collection("households").document(householdId).collection("stockMovements")
-                .whereArrayContains("memberUids", uid)
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(StockMovementDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -259,7 +254,6 @@ class FirestoreAstroRepository(
         val path = "households/$householdId/marketCheckouts"
         emitAll(
             db.collection("households").document(householdId).collection("marketCheckouts")
-                .whereArrayContains("memberUids", uid)
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(MarketCheckoutDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -599,12 +593,24 @@ class FirestoreAstroRepository(
                 (alreadyMemberSnap.get("memberUids") as? List<*>)?.contains(uid) == true
 
             if (!alreadyInHouse) {
-                hhRef.update(
+                // As regras exigem que o mesmo lote grave o código em users/{uid}.joinInviteCode:
+                // é assim que o servidor confere que quem entra conhece o convite atual.
+                val joinBatch = db.batch()
+                joinBatch.update(
+                    db.collection("users").document(uid),
+                    mapOf(
+                        "joinInviteCode" to cleanCode,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                joinBatch.update(
+                    hhRef,
                     mapOf(
                         "memberUids" to FieldValue.arrayUnion(uid),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                ).await()
+                )
+                joinBatch.commit().await()
             }
 
             val updatedHouseSnap = hhRef.get().await()
@@ -675,7 +681,6 @@ class FirestoreAstroRepository(
 
             collections.forEach { colName ->
                 val snap = hhRef.collection(colName)
-                    .whereArrayContains("memberUids", uid)
                     .get()
                     .await()
                 snap.documents.forEach { doc ->
@@ -1816,7 +1821,6 @@ class FirestoreAstroRepository(
         return try {
             val uid = requireUserId()
             val snap = hhRef.collection("members")
-                .whereArrayContains("memberUids", uid)
                 .get()
                 .await()
             val targetDoc = snap.documents.firstOrNull { doc ->
@@ -1843,6 +1847,13 @@ class FirestoreAstroRepository(
             }
             ops.add { batch -> batch.delete(targetDoc.reference) }
             commitChunkedOps(ops)
+            // Quem foi removido conhece o código atual e poderia entrar de novo com ele.
+            val removedConnectedMember = targetUid.isNotBlank() &&
+                targetUid in household.memberUids &&
+                targetUid != uid
+            if (removedConnectedMember && household.ownerUid == uid) {
+                regenerateInviteCode(household)
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1857,7 +1868,7 @@ class FirestoreAstroRepository(
     suspend fun loadSampleCatalog(household: HouseholdDoc, authorName: String): Result<Unit> {
         val hhRef = db.collection("households").document(household.docId)
         return try {
-            val uid = requireUserId()
+            requireUserId()
             val cleanAuthor = authorName.trim().ifBlank { "Morador" }.take(100)
             val ops = mutableListOf<(WriteBatch) -> Unit>()
             val deleteOps = mutableListOf<(WriteBatch) -> Unit>()
@@ -1865,7 +1876,6 @@ class FirestoreAstroRepository(
             // Coleta documentos antigos para remover apenas após gravar os novos (operação segura)
             for (col in listOf("marketCheckouts", "productAliases", "stockMovements", "products", "categories")) {
                 val existingSnap = hhRef.collection(col)
-                    .whereArrayContains("memberUids", uid)
                     .get()
                     .await()
                 existingSnap.documents.forEach { doc ->
@@ -2135,7 +2145,7 @@ class FirestoreAstroRepository(
     suspend fun importBackupJson(household: HouseholdDoc, rawJson: String): Result<BackupRestoreSummary> {
         val hhRef = db.collection("households").document(household.docId)
         return try {
-            val uid = requireUserId()
+            requireUserId()
             require(rawJson.length <= 5_000_000) {
                 "Arquivo de backup excede o tamanho máximo suportado (5 MB)."
             }
@@ -2158,7 +2168,6 @@ class FirestoreAstroRepository(
             val deleteOps = mutableListOf<(WriteBatch) -> Unit>()
             for (col in listOf("marketCheckouts", "productAliases", "stockMovements", "products", "categories")) {
                 val snap = hhRef.collection(col)
-                    .whereArrayContains("memberUids", uid)
                     .get()
                     .await()
                 snap.documents.forEach { doc -> deleteOps.add { batch -> batch.delete(doc.reference) } }
@@ -2452,7 +2461,6 @@ class FirestoreAstroRepository(
                     }
                     subCollections.forEach { col ->
                         val snap = hhRef.collection(col)
-                            .whereArrayContains("memberUids", uid)
                             .get()
                             .await()
                         snap.documents.forEach { doc ->
@@ -2466,7 +2474,6 @@ class FirestoreAstroRepository(
                     val remainingUids = hh.memberUids.filter { it != uid }
                     subCollections.forEach { col ->
                         val snap = hhRef.collection(col)
-                            .whereArrayContains("memberUids", uid)
                             .get()
                             .await()
                         snap.documents.forEach { doc ->
@@ -2554,7 +2561,6 @@ class FirestoreAstroRepository(
             val hhRef = db.collection("households").document(householdId)
             path = "${hhRef.path}/categories"
             val categoriesSnap = hhRef.collection("categories")
-                .whereArrayContains("memberUids", uid)
                 .get()
                 .await()
             val categories = categoriesSnap
@@ -2563,7 +2569,6 @@ class FirestoreAstroRepository(
 
             path = "${hhRef.path}/products"
             val productsSnap = hhRef.collection("products")
-                .whereArrayContains("memberUids", uid)
                 .get()
                 .await()
             val products = productsSnap

@@ -174,7 +174,8 @@ service cloud.firestore {
                        incoming().uid == existing().uid &&
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'activeHouseholdId', 'updatedAt']);
+                       (!('joinInviteCode' in incoming()) || isValidInviteCode(incoming().joinInviteCode)) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'activeHouseholdId', 'joinInviteCode', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
@@ -238,7 +239,7 @@ service cloud.firestore {
                            incoming().memberUids == existing().memberUids &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'inviteCode', 'nextProductSeq', 'updatedAt'])
                          ) ||
-                         // Action: User joins household via verified invite lookup
+                         // Action: User joins household proving the current invite code (batched with users/{uid}.joinInviteCode)
                          (
                            !(request.auth.uid in existing().memberUids) &&
                            request.auth.uid in incoming().memberUids &&
@@ -247,7 +248,9 @@ service cloud.firestore {
                            incoming().memberUids.size() <= 20 &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
                            exists(/databases/$(database)/documents/householdInvites/$(existing().inviteCode)) &&
-                           get(/databases/$(database)/documents/householdInvites/$(existing().inviteCode)).data.householdId == householdId
+                           get(/databases/$(database)/documents/householdInvites/$(existing().inviteCode)).data.householdId == householdId &&
+                           // Prova de conhecimento do código: o mesmo lote grava users/{uid}.joinInviteCode
+                           getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('joinInviteCode', '') == existing().inviteCode
                          ) ||
                          // Action: Member leaves or owner removes another member (owner remains)
                          (
@@ -264,8 +267,8 @@ service cloud.firestore {
 
       // 3a. Members / Operators
       match /members/{memberId} {
-        allow get: if isSignedIn() && isValidId(householdId) && isValidId(memberId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow get: if isSignedIn() && isValidId(householdId) && isValidId(memberId) && isHouseholdMember(householdId);
+        allow list: if isSignedIn() && isValidId(householdId) && isHouseholdMember(householdId);
 
         allow create: if isSignedIn() &&
                          isValidId(householdId) &&
@@ -288,7 +291,7 @@ service cloud.firestore {
                          isValidTimestamp(incoming().updatedAt) &&
                          (
                            (
-                             request.auth.uid in existing().memberUids &&
+                             isHouseholdMember(householdId) &&
                              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'role', 'memberUids', 'updatedAt'])
                            ) ||
                            (
@@ -297,13 +300,13 @@ service cloud.firestore {
                            )
                          );
 
-        allow delete: if isSignedIn() && isValidId(householdId) && isValidId(memberId) && request.auth.uid in existing().memberUids;
+        allow delete: if isSignedIn() && isValidId(householdId) && isValidId(memberId) && isHouseholdMember(householdId);
       }
 
       // 3b. Categories
       match /categories/{categoryId} {
-        allow get: if isSignedIn() && isValidId(householdId) && isValidId(categoryId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow get: if isSignedIn() && isValidId(householdId) && isValidId(categoryId) && isHouseholdMember(householdId);
+        allow list: if isSignedIn() && isValidId(householdId) && isHouseholdMember(householdId);
 
         allow create: if isSignedIn() &&
                          isValidId(householdId) &&
@@ -327,7 +330,7 @@ service cloud.firestore {
                          isValidTimestamp(incoming().updatedAt) &&
                          (
                            (
-                             request.auth.uid in existing().memberUids &&
+                             isHouseholdMember(householdId) &&
                              incoming().memberUids == existing().memberUids &&
                              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'colorHex', 'sectorNote', 'singleConsumption', 'updatedAt'])
                            ) ||
@@ -337,13 +340,13 @@ service cloud.firestore {
                            )
                          );
 
-        allow delete: if isSignedIn() && isValidId(householdId) && isValidId(categoryId) && request.auth.uid in existing().memberUids;
+        allow delete: if isSignedIn() && isValidId(householdId) && isValidId(categoryId) && isHouseholdMember(householdId);
       }
 
       // 3c. Products
       match /products/{productId} {
-        allow get: if isSignedIn() && isValidId(householdId) && isValidId(productId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow get: if isSignedIn() && isValidId(householdId) && isValidId(productId) && isHouseholdMember(householdId);
+        allow list: if isSignedIn() && isValidId(householdId) && isHouseholdMember(householdId);
 
         allow create: if isSignedIn() &&
                          isValidId(householdId) &&
@@ -367,7 +370,7 @@ service cloud.firestore {
                          isValidTimestamp(incoming().updatedAt) &&
                          (
                            (
-                             request.auth.uid in existing().memberUids &&
+                             isHouseholdMember(householdId) &&
                              incoming().memberUids == existing().memberUids &&
                              incoming().diff(existing()).affectedKeys().hasOnly(['uniqueCode', 'code', 'name', 'categoryId', 'unit', 'quantity', 'minStock', 'unitPrice', 'lastPaidPrice', 'expiryDateMillis', 'notes', 'updatedAtMillis', 'updatedAt'])
                            ) ||
@@ -377,13 +380,13 @@ service cloud.firestore {
                            )
                          );
 
-        allow delete: if isSignedIn() && isValidId(householdId) && isValidId(productId) && request.auth.uid in existing().memberUids;
+        allow delete: if isSignedIn() && isValidId(householdId) && isValidId(productId) && isHouseholdMember(householdId);
       }
 
       // 3d. Product Aliases
       match /productAliases/{aliasId} {
-        allow get: if isSignedIn() && isValidId(householdId) && isValidId(aliasId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow get: if isSignedIn() && isValidId(householdId) && isValidId(aliasId) && isHouseholdMember(householdId);
+        allow list: if isSignedIn() && isValidId(householdId) && isHouseholdMember(householdId);
 
         allow create: if isSignedIn() &&
                          isValidId(householdId) &&
@@ -408,13 +411,13 @@ service cloud.firestore {
                          isHouseholdMember(householdId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']);
 
-        allow delete: if isSignedIn() && isValidId(householdId) && isValidId(aliasId) && request.auth.uid in existing().memberUids;
+        allow delete: if isSignedIn() && isValidId(householdId) && isValidId(aliasId) && isHouseholdMember(householdId);
       }
 
       // 3e. Stock Movements (Audit Trail)
       match /stockMovements/{movementId} {
-        allow get: if isSignedIn() && isValidId(householdId) && isValidId(movementId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow get: if isSignedIn() && isValidId(householdId) && isValidId(movementId) && isHouseholdMember(householdId);
+        allow list: if isSignedIn() && isValidId(householdId) && isHouseholdMember(householdId);
 
         allow create: if isSignedIn() &&
                          isValidId(householdId) &&
@@ -439,13 +442,13 @@ service cloud.firestore {
                          isHouseholdMember(householdId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']);
 
-        allow delete: if isSignedIn() && isValidId(householdId) && isValidId(movementId) && request.auth.uid in existing().memberUids;
+        allow delete: if isSignedIn() && isValidId(householdId) && isValidId(movementId) && isHouseholdMember(householdId);
       }
 
       // 3f. Market Checkouts
       match /marketCheckouts/{checkoutId} {
-        allow get: if isSignedIn() && isValidId(householdId) && isValidId(checkoutId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow get: if isSignedIn() && isValidId(householdId) && isValidId(checkoutId) && isHouseholdMember(householdId);
+        allow list: if isSignedIn() && isValidId(householdId) && isHouseholdMember(householdId);
 
         allow create: if isSignedIn() &&
                          isValidId(householdId) &&
@@ -469,7 +472,7 @@ service cloud.firestore {
                          isValidTimestamp(incoming().updatedAt) &&
                          (
                            (
-                             request.auth.uid in existing().memberUids &&
+                             isHouseholdMember(householdId) &&
                              incoming().memberUids == existing().memberUids &&
                              incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'notes', 'nfceAccessKey', 'nfceUrl', 'updatedAt'])
                            ) ||
@@ -479,7 +482,7 @@ service cloud.firestore {
                            )
                          );
 
-        allow delete: if isSignedIn() && isValidId(householdId) && isValidId(checkoutId) && request.auth.uid in existing().memberUids;
+        allow delete: if isSignedIn() && isValidId(householdId) && isValidId(checkoutId) && isHouseholdMember(householdId);
       }
     }
   }

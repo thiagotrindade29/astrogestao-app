@@ -21,6 +21,7 @@ data class UserProfileDoc(
     val displayName: String = "",
     val email: String = "",
     val activeHouseholdId: String = "",
+    val joinInviteCode: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

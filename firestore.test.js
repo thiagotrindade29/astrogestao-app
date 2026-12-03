@@ -5,6 +5,8 @@ const {
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
 const fs = require("node:fs");
+const firebase = require("firebase/compat/app");
+require("firebase/compat/firestore");
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
@@ -50,6 +52,34 @@ beforeEach(async () => {
     await testEnv.clearFirestore();
   }
 });
+
+async function seedUserProfile(uid, name) {
+  const ts = pastDate(20000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(uid).set({
+      uid,
+      displayName: name,
+      email: `${name.toLowerCase()}@example.com`,
+      activeHouseholdId: `hh_${uid}`,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+}
+
+// Mirrors FirestoreAstroRepository.joinHouseholdByInviteCode
+function joinBatch(db, uid, inviteCode) {
+  const batch = db.batch();
+  batch.update(db.collection("users").doc(uid), {
+    joinInviteCode: inviteCode,
+    updatedAt: pastDate(1000),
+  });
+  batch.update(db.collection("households").doc(HOUSEHOLD_ID), {
+    memberUids: firebase.firestore.FieldValue.arrayUnion(uid),
+    updatedAt: pastDate(1000),
+  });
+  return batch.commit();
+}
 
 async function seedAliceHouseholdWithData() {
   const ts = pastDate(20000);
@@ -246,8 +276,8 @@ test("Households & subcollections: cross-user isolation + Kotlin query filter en
       .get()
   );
 
-  // Unfiltered list queries MUST fail
-  await assertFails(
+  // Membership is checked against the household document, so unfiltered queries work for members
+  await assertSucceeds(
     aliceDb.collection("households").doc(HOUSEHOLD_ID).collection("products").get()
   );
   await assertFails(aliceDb.collection("householdInvites").get());
@@ -514,13 +544,18 @@ test("Family sharing: Bob looks up invite code, joins household, receives synced
     throw new Error("Invite householdId mismatch");
   }
 
-  // Bob joins Alice's household (only adding himself to memberUids)
-  await assertSucceeds(
+  await seedUserProfile(BOB_UID, "Bob");
+
+  // Joining without proving the invite code in the same batch is denied
+  await assertFails(
     bobDb.collection("households").doc(HOUSEHOLD_ID).update({
       memberUids: [ALICE_UID, BOB_UID],
       updatedAt: pastDate(1000),
     })
   );
+
+  // Bob joins Alice's household: profile joinInviteCode + memberUids in one batch
+  await assertSucceeds(joinBatch(bobDb, BOB_UID, INVITE_CODE));
 
   // Charlie cannot force-add Bob or hijack memberUids
   await assertFails(
@@ -546,25 +581,12 @@ test("Family sharing: Bob looks up invite code, joins household, receives synced
     })
   );
 
-  // Alice syncs memberUids onto existing products so Bob can query them cleanly
-  await assertSucceeds(
-    aliceDb.collection("households").doc(HOUSEHOLD_ID).collection("products").doc("100").update({
-      memberUids: [ALICE_UID, BOB_UID],
-      updatedAt: pastDate(500),
-    })
-  );
-
-  // Now Bob's filtered query returns Alice's synced product
+  // Bob sees Alice's existing product right away, without waiting for a memberUids sync
   const bobProducts = await assertSucceeds(
-    bobDb
-      .collection("households")
-      .doc(HOUSEHOLD_ID)
-      .collection("products")
-      .where("memberUids", "array-contains", BOB_UID)
-      .get()
+    bobDb.collection("households").doc(HOUSEHOLD_ID).collection("products").get()
   );
   if (bobProducts.size !== 1) {
-    throw new Error(`Expected 1 synced product for Bob, got ${bobProducts.size}`);
+    throw new Error(`Expected 1 product for Bob, got ${bobProducts.size}`);
   }
 
   // Bob cannot remove Alice (owner), but Bob can leave the household
@@ -578,6 +600,70 @@ test("Family sharing: Bob looks up invite code, joins household, receives synced
     bobDb.collection("households").doc(HOUSEHOLD_ID).update({
       memberUids: [ALICE_UID],
       updatedAt: pastDate(200),
+    })
+  );
+});
+
+test("Membership: outsiders cannot join without the code, removed members lose access and cannot rejoin", async () => {
+  await seedAliceHouseholdWithData();
+  await seedUserProfile(BOB_UID, "Bob");
+  await seedUserProfile(CHARLIE_UID, "Charlie");
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const hhRef = (db) => db.collection("households").doc(HOUSEHOLD_ID);
+  const productRef = (db) => hhRef(db).collection("products").doc("100");
+
+  // Charlie knows the household ID but not the code: arrayUnion alone is denied
+  await assertFails(
+    hhRef(charlieDb).update({
+      memberUids: firebase.firestore.FieldValue.arrayUnion(CHARLIE_UID),
+      updatedAt: pastDate(1000),
+    })
+  );
+  // A guessed code that is valid in format but wrong is denied
+  await assertFails(joinBatch(charlieDb, CHARLIE_UID, "ZZZZ9999"));
+
+  // Bob joins with the real code
+  await assertSucceeds(joinBatch(bobDb, BOB_UID, INVITE_CODE));
+  await assertSucceeds(productRef(bobDb).get());
+
+  // Alice removes Bob; product docs still list only Alice, nothing else is synced
+  await assertSucceeds(
+    hhRef(aliceDb).update({
+      memberUids: firebase.firestore.FieldValue.arrayRemove(BOB_UID),
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Even with a stale memberUids containing Bob, he loses read/write/delete access
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await productRef(ctx.firestore()).update({ memberUids: [ALICE_UID, BOB_UID] });
+  });
+  await assertFails(productRef(bobDb).get());
+  await assertFails(hhRef(bobDb).collection("products").get());
+  await assertFails(productRef(bobDb).delete());
+
+  // Alice rotates the invite code (what the app does after removing a member)
+  const NEW_CODE = "NEWC0DE2";
+  const rotate = aliceDb.batch();
+  rotate.delete(aliceDb.collection("householdInvites").doc(INVITE_CODE));
+  rotate.set(aliceDb.collection("householdInvites").doc(NEW_CODE), {
+    householdId: HOUSEHOLD_ID,
+    householdName: "Casa da Alice",
+    ownerUid: ALICE_UID,
+    createdAt: pastDate(300),
+    updatedAt: pastDate(300),
+  });
+  rotate.update(hhRef(aliceDb), { inviteCode: NEW_CODE, updatedAt: pastDate(300) });
+  await assertSucceeds(rotate.commit());
+
+  // Bob cannot rejoin with the old code
+  await assertFails(joinBatch(bobDb, BOB_UID, INVITE_CODE));
+  await assertFails(
+    hhRef(bobDb).update({
+      memberUids: firebase.firestore.FieldValue.arrayUnion(BOB_UID),
+      updatedAt: pastDate(100),
     })
   );
 });
