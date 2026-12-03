@@ -57,6 +57,11 @@ abstract class AppDatabase : RoomDatabase() {
                     "astrogestao_erp.db"
                 )
                     .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+                    // Não há migração de 1 ou 2 para 3. Este arquivo já nasceu na versão 3
+                    // (a versão 1 era de outro app, em astrogestao.db), mas um banco nessas
+                    // versões derrubaria o app; recriar vazio é seguro porque o Room só guarda
+                    // dados antigos à espera de migração para a nuvem.
+                    .fallbackToDestructiveMigrationFrom(true, 1, 2)
                     .build()
                     .also { INSTANCE = it }
             }
