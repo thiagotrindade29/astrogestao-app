@@ -21,6 +21,10 @@
           "type": "string",
           "description": "Currently selected personal or shared family household workspace ID."
         },
+        "joinInviteCode": {
+          "type": "string",
+          "description": "Last invite code used to join a household. Written in the same batch as the household memberUids update; the rules compare it with the household's current inviteCode."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
