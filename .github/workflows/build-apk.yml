@@ -158,10 +158,10 @@ jobs:
           gradle-version: "9.3.1"
 
       - name: Run unit and Robolectric tests
-        run: gradle :app:testDebugUnitTest --no-daemon
+        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Build Debug and Release APKs
-        run: gradle :app:assembleDebug :app:assembleRelease --no-daemon
+        run: gradle :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
 
       - name: Package APK artifacts
         run: |

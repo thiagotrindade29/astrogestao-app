@@ -5,6 +5,17 @@ plugins {
     alias(libs.plugins.google.services)
 }
 
+val robolectricSdkDeps by configurations.creating {
+    isTransitive = false
+}
+
+val robolectricDepsDir = layout.buildDirectory.dir("robolectric-deps")
+
+val prepareRobolectricDeps by tasks.registering(Copy::class) {
+    from(robolectricSdkDeps)
+    into(robolectricDepsDir)
+}
+
 android {
     namespace = "com.example"
     compileSdk = 36
@@ -60,7 +71,17 @@ android {
     }
 
     testOptions {
-        unitTests.isIncludeAndroidResources = true
+        unitTests {
+            isIncludeAndroidResources = true
+            all { test ->
+                test.dependsOn(prepareRobolectricDeps)
+                test.systemProperty("robolectric.offline", "true")
+                test.systemProperty(
+                    "robolectric.dependency.dir",
+                    robolectricDepsDir.get().asFile.absolutePath
+                )
+            }
+        }
     }
 }
 
@@ -104,6 +125,7 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
+    robolectricSdkDeps(libs.robolectric.android.all.sdk35)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.androidx.work.testing)
