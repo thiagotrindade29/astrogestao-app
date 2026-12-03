@@ -668,6 +668,94 @@ test("Membership: outsiders cannot join without the code, removed members lose a
   );
 });
 
+test("Account deletion: owner hands the household to the oldest remaining member", async () => {
+  await seedAliceHouseholdWithData();
+  await seedUserProfile(BOB_UID, "Bob");
+  await seedUserProfile(CHARLIE_UID, "Charlie");
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const hhRef = (db) => db.collection("households").doc(HOUSEHOLD_ID);
+  const memberRef = (db, uid) => hhRef(db).collection("members").doc(uid);
+
+  await assertSucceeds(joinBatch(bobDb, BOB_UID, INVITE_CODE));
+  await assertSucceeds(
+    memberRef(bobDb, BOB_UID).set({
+      householdId: HOUSEHOLD_ID,
+      memberUids: [ALICE_UID, BOB_UID],
+      uid: BOB_UID,
+      localId: 1002,
+      name: "Bob",
+      email: "bob@example.com",
+      role: "Morador",
+      createdAtMillis: 1700000000500,
+      createdAt: pastDate(900),
+      updatedAt: pastDate(900),
+    })
+  );
+
+  // A member cannot take ownership while the owner stays
+  await assertFails(
+    hhRef(bobDb).update({ ownerUid: BOB_UID, updatedAt: pastDate(800) })
+  );
+  // The owner cannot hand the household to someone outside it
+  await assertFails(
+    hhRef(aliceDb).update({
+      ownerUid: CHARLIE_UID,
+      memberUids: [BOB_UID],
+      updatedAt: pastDate(800),
+    })
+  );
+  // The owner cannot transfer and stay in the household
+  await assertFails(
+    hhRef(aliceDb).update({
+      ownerUid: BOB_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Mirrors deleteCurrentUserAccountAndData for an owner with other members
+  const leave = aliceDb.batch();
+  leave.update(hhRef(aliceDb).collection("products").doc("100"), {
+    memberUids: [BOB_UID],
+    updatedAt: pastDate(700),
+  });
+  leave.update(memberRef(aliceDb, BOB_UID), {
+    memberUids: [BOB_UID],
+    role: "Administrador",
+    updatedAt: pastDate(700),
+  });
+  leave.delete(memberRef(aliceDb, ALICE_UID));
+  leave.update(hhRef(aliceDb), {
+    ownerUid: BOB_UID,
+    memberUids: [BOB_UID],
+    updatedAt: pastDate(700),
+  });
+  await assertSucceeds(leave.commit());
+
+  // Bob keeps the data; Alice lost access
+  await assertSucceeds(hhRef(bobDb).collection("products").doc("100").get());
+  await assertFails(hhRef(aliceDb).collection("products").doc("100").get());
+
+  // The new owner can rotate the invite left behind with Alice's ownerUid
+  const NEW_CODE = "B0BC0DE3";
+  const rotate = bobDb.batch();
+  rotate.delete(bobDb.collection("householdInvites").doc(INVITE_CODE));
+  rotate.set(bobDb.collection("householdInvites").doc(NEW_CODE), {
+    householdId: HOUSEHOLD_ID,
+    householdName: "Casa da Alice",
+    ownerUid: BOB_UID,
+    createdAt: pastDate(300),
+    updatedAt: pastDate(300),
+  });
+  rotate.update(hhRef(bobDb), { inviteCode: NEW_CODE, updatedAt: pastDate(300) });
+  await assertSucceeds(rotate.commit());
+
+  // Someone who is not the owner still cannot delete an invite
+  await assertFails(charlieDb.collection("householdInvites").doc(NEW_CODE).delete());
+});
+
 test("Stock: concurrent increments from two members are both kept", async () => {
   await seedAliceHouseholdWithData();
   await seedUserProfile(BOB_UID, "Bob");

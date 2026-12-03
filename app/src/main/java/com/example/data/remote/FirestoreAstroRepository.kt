@@ -2629,7 +2629,10 @@ class FirestoreAstroRepository(
                 val hhRef = hhDoc.reference
                 currentPath = hhRef.path
 
-                if (hh.ownerUid == uid) {
+                val remainingUids = hh.memberUids.filter { it != uid }
+                val newOwnerUid = AccountDeletionPolicy.nextOwnerUid(hh.memberUids, uid)
+                if (hh.ownerUid == uid && newOwnerUid == null) {
+                    // Dono sem outros moradores: a casa só tem dados dele e é apagada.
                     val deleteOps = mutableListOf<(WriteBatch) -> Unit>()
                     if (hh.inviteCode.isNotBlank()) {
                         val inviteRef = db.collection("householdInvites").document(hh.inviteCode)
@@ -2649,8 +2652,11 @@ class FirestoreAstroRepository(
                     deleteOps.add { batch -> batch.delete(hhRef) }
                     commitChunkedOps(deleteOps)
                 } else {
+                    // Morador sai da casa; se for o dono, a posse passa para quem entrou primeiro.
+                    // A atualização da casa vai por último: depois dela este usuário perde acesso
+                    // às subcoleções.
+                    val transferTo = if (hh.ownerUid == uid) newOwnerUid else null
                     val leaveOps = mutableListOf<(WriteBatch) -> Unit>()
-                    val remainingUids = hh.memberUids.filter { it != uid }
                     subCollections.forEach { col ->
                         val snap = hhRef.collection(col)
                             .get()
@@ -2658,6 +2664,17 @@ class FirestoreAstroRepository(
                         snap.documents.forEach { doc ->
                             if (col == "members" && doc.id == uid) {
                                 leaveOps.add { batch -> batch.delete(doc.reference) }
+                            } else if (col == "members" && doc.id == transferTo) {
+                                leaveOps.add { batch ->
+                                    batch.update(
+                                        doc.reference,
+                                        mapOf(
+                                            "memberUids" to remainingUids,
+                                            "role" to "Administrador",
+                                            "updatedAt" to FieldValue.serverTimestamp()
+                                        )
+                                    )
+                                }
                             } else if (remainingUids.isNotEmpty()) {
                                 leaveOps.add { batch ->
                                     batch.update(
@@ -2672,15 +2689,12 @@ class FirestoreAstroRepository(
                         }
                     }
                     if (remainingUids.isNotEmpty()) {
-                        leaveOps.add { batch ->
-                            batch.update(
-                                hhRef,
-                                mapOf(
-                                    "memberUids" to remainingUids,
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            )
-                        }
+                        val householdChanges = mutableMapOf<String, Any>(
+                            "memberUids" to remainingUids,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        if (transferTo != null) householdChanges["ownerUid"] = transferTo
+                        leaveOps.add { batch -> batch.update(hhRef, householdChanges) }
                     }
                     commitChunkedOps(leaveOps)
                 }

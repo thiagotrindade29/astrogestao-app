@@ -76,6 +76,16 @@ object WorkspaceRecoveryPolicy {
     }
 }
 
+/** Quem fica com a casa quando o dono exclui a conta. */
+object AccountDeletionPolicy {
+    /**
+     * O morador mais antigo depois de quem sai (memberUids guarda a ordem de entrada),
+     * ou null se não sobra ninguém e a casa pode ser apagada.
+     */
+    fun nextOwnerUid(memberUids: List<String>, leavingUid: String): String? =
+        memberUids.firstOrNull { it.isNotBlank() && it != leavingUid }
+}
+
 class WorkspaceUnavailableException(cause: Throwable) : Exception(
     "Não foi possível falar com a nuvem agora. Nenhum dado foi alterado. " +
         "Confira a internet e toque em Tentar novamente.",
