@@ -611,10 +611,11 @@ class AstroViewModel(
             repository.deleteProduct(
                 household = ready.household,
                 productId = product.id,
-                existingAliases = ready.aliases,
-                existingMovements = ready.movements
+                existingAliases = ready.aliases
             ).fold(
-                onSuccess = { _snackbarMessages.tryEmit("Produto ${product.name} excluído") },
+                onSuccess = {
+                    _snackbarMessages.tryEmit("Produto ${product.name} excluído. O histórico de movimentações foi mantido.")
+                },
                 onFailure = { emitResultError(it, "Falha ao excluir produto.") }
             )
         }
