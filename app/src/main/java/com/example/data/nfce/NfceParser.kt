@@ -454,7 +454,17 @@ object NfceParser {
             "forma pagamento", "forma de pagamento", "tributos", "lei 12.741", "lei federal",
             "consulte pela chave", "chave de acesso", "protocolo", "procon", "serie", "extrato",
             "qtd. total", "qtde. total", "vl. total", "codigo descricao", "código descrição",
-            "item codigo", "operador:", "troca mediante", "obrigado pela", "nfc-e no", "nfc-e nº"
+            "item codigo", "operador:", "troca mediante", "obrigado pela", "nfc-e no", "nfc-e nº",
+            // Variações que o OCR produz no rodapé: "FORMA DE PAGANENTO", e a linha dos tributos
+            // aproximados quebrada em "18,16-Federal: 48,79% RS 8,86 - Estadual: 51.21%".
+            "pagan", "pagam", "forma de pag", "forma pag", "valor recebido", "federal", "estadual",
+            "municipal", "ibpt", "tributo", "aproximad"
+        )
+
+        // Linhas que abrem o rodapé do cupom. Depois delas não vem mais produto.
+        val footerStartTokens = listOf(
+            "qtd. total de itens", "qtde. total de itens", "qtd total de itens", "qtde total de itens",
+            "valor total", "total a pagar", "valor a pagar", "forma de pag", "forma pag"
         )
 
         fun isNoiseLine(line: String): Boolean {
@@ -520,6 +530,7 @@ object NfceParser {
         val startsWithItemIndexRegex = Regex("^\\d{1,4}\\s+")
 
         for (line in lines) {
+            if (items.isNotEmpty() && footerStartTokens.any { line.lowercase().contains(it) }) break
             if (isNoiseLine(line) || line == storeName) {
                 clearPending()
                 continue
