@@ -18,7 +18,9 @@ data class ParsedNfceItem(
     val selected: Boolean = true,
     val categoryId: Long? = null,
     // Produto do estoque escolhido à mão na prévia. Vale mais que o casamento automático.
-    val linkedProductId: Long? = null
+    val linkedProductId: Long? = null,
+    // true quando o vínculo veio da sugestão por nome e a pessoa ainda não conferiu.
+    val linkSuggested: Boolean = false
 ) {
     val totalPrice: Double
         get() = quantity * unitPrice

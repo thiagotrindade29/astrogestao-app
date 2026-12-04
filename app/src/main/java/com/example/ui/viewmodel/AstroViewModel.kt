@@ -16,6 +16,7 @@ import com.example.data.local.ProductAliasEntity
 import com.example.data.local.ProductEntity
 import com.example.data.local.StockMovementEntity
 import com.example.data.nfce.NfceParser
+import com.example.data.nfce.ParsedNfceItem
 import com.example.data.nfce.ReceiptImageProcessor
 import com.example.data.nfce.RegionalPortal
 import com.example.data.nfce.SefazPortals
@@ -26,6 +27,7 @@ import com.example.data.remote.PendingReplacement
 import com.example.data.remote.unwrapFirestoreException
 import com.example.data.repository.PosCheckoutEntry
 import com.example.data.repository.ProductMatcher
+import com.example.data.repository.ProductNameSuggester
 import com.example.data.repository.QuantityUnitHelper
 import com.example.data.repository.ThemePreferencesRepository
 import com.example.data.repository.VersionComparator
@@ -1446,7 +1448,7 @@ class AstroViewModel(
             _nfceState.value = _nfceState.value.copy(
                 storeName = result.storeName ?: _nfceState.value.storeName,
                 detectedKey = result.accessKey ?: _nfceState.value.detectedKey,
-                parsedItems = result.items.map { it.copy(categoryId = defaultCat) },
+                parsedItems = prepareParsedItems(result.items, defaultCat),
                 statusMessage = "Pronto! Encontramos ${result.items.size} produto(s).",
                 errorTitle = null,
                 errorMessage = null,
@@ -1512,7 +1514,7 @@ class AstroViewModel(
                                 detectedKey = sefazResult.accessKey ?: key,
                                 selectedPortal = portal,
                                 storeName = sefazResult.storeName ?: ocrResult?.storeName,
-                                parsedItems = sefazResult.items.map { it.copy(categoryId = defaultCat) },
+                                parsedItems = prepareParsedItems(sefazResult.items, defaultCat),
                                 statusMessage = "Pronto! Trouxemos ${sefazResult.items.size} produto(s) do cupom.",
                                 errorTitle = null,
                                 errorMessage = null,
@@ -1527,7 +1529,7 @@ class AstroViewModel(
                                 selectedPortal = portal,
                                 activePortalUrl = safeQrUrl,
                                 storeName = ocrResult.storeName,
-                                parsedItems = ocrResult.items.map { it.copy(categoryId = defaultCat) },
+                                parsedItems = prepareParsedItems(ocrResult.items, defaultCat),
                                 statusMessage = "Lemos ${ocrResult.items.size} produto(s) direto da foto do cupom! Confira abaixo antes de salvar.",
                                 errorTitle = null,
                                 errorMessage = null,
@@ -1560,7 +1562,7 @@ class AstroViewModel(
                             selectedPortal = portal,
                             activePortalUrl = resolvedPortalUrl,
                             storeName = ocrResult.storeName,
-                            parsedItems = ocrResult.items.map { it.copy(categoryId = defaultCat) },
+                            parsedItems = prepareParsedItems(ocrResult.items, defaultCat),
                             statusMessage = "Pronto! Lemos ${ocrResult.items.size} produto(s) do seu cupom.",
                             errorTitle = null,
                             errorMessage = null,
@@ -1588,7 +1590,7 @@ class AstroViewModel(
                             storeName = ocrResult.storeName,
                             detectedKey = ocrResult.accessKey ?: _nfceState.value.detectedKey,
                             selectedPortal = ocrResult.accessKey?.let { SefazPortals.detectForInput(it) } ?: _nfceState.value.selectedPortal,
-                            parsedItems = ocrResult.items.map { it.copy(categoryId = defaultCat) },
+                            parsedItems = prepareParsedItems(ocrResult.items, defaultCat),
                             statusMessage = "Pronto! Lemos ${ocrResult.items.size} produto(s) direto da foto do cupom.",
                             errorTitle = null,
                             errorMessage = null,
@@ -1616,7 +1618,7 @@ class AstroViewModel(
                     detectedKey = ocrResult.accessKey ?: _nfceState.value.detectedKey,
                     selectedPortal = resolvedPortal,
                     activePortalUrl = SefazPortals.resolvePortalUrl(resolvedPortal, ocrResult.accessKey),
-                    parsedItems = ocrResult.items.map { it.copy(categoryId = defaultCat) },
+                    parsedItems = prepareParsedItems(ocrResult.items, defaultCat),
                     statusMessage = "Pronto! Lemos ${ocrResult.items.size} produto(s) da foto do cupom.",
                     errorTitle = null,
                     errorMessage = null,
@@ -1739,7 +1741,7 @@ class AstroViewModel(
                         isFetching = false,
                         storeName = result.storeName,
                         detectedKey = result.accessKey ?: key ?: _nfceState.value.detectedKey,
-                        parsedItems = result.items.map { it.copy(categoryId = defaultCat) },
+                        parsedItems = prepareParsedItems(result.items, defaultCat),
                         showWebPortal = false,
                         activePortalUrl = resolvedPortalUrl,
                         statusMessage = "Pronto! Encontramos ${result.items.size} produto(s) da sua nota.",
@@ -1882,7 +1884,7 @@ class AstroViewModel(
                 _nfceState.value = _nfceState.value.copy(
                     storeName = result.storeName,
                     detectedKey = result.accessKey ?: _nfceState.value.detectedKey,
-                    parsedItems = result.items.map { it.copy(categoryId = defaultCat) },
+                    parsedItems = prepareParsedItems(result.items, defaultCat),
                     statusMessage = result.message,
                     errorTitle = null,
                     errorMessage = null,
@@ -1905,7 +1907,7 @@ class AstroViewModel(
         if (result.items.isNotEmpty()) {
             _nfceState.value = _nfceState.value.copy(
                 storeName = result.storeName ?: _nfceState.value.storeName,
-                parsedItems = result.items.map { it.copy(categoryId = defaultCat) },
+                parsedItems = prepareParsedItems(result.items, defaultCat),
                 showWebPortal = false,
                 statusMessage = "Pronto! Trouxemos ${result.items.size} produto(s) da nota para você conferir.",
                 errorTitle = null,
@@ -1938,11 +1940,27 @@ class AstroViewModel(
         }
     }
 
+    /**
+     * Prepara os itens lidos da nota. Item que não casa por código nem por nome exato recebe
+     * a sugestão por nome (ProductNameSuggester), marcada para a pessoa conferir na prévia.
+     */
+    private fun prepareParsedItems(items: List<ParsedNfceItem>, defaultCat: Long?): List<ParsedNfceItem> {
+        val state = uiState.value
+        return items.map { item ->
+            val base = item.copy(categoryId = defaultCat)
+            val exact = ProductMatcher.findCanonicalMatch(state.products, state.aliases, item.code, item.name)
+            if (exact != null) return@map base
+            ProductNameSuggester.suggest(state.products, item.name)
+                ?.let { base.copy(linkedProductId = it.id, linkSuggested = true) }
+                ?: base
+        }
+    }
+
     /** Liga o item da nota a um produto do estoque (ou desfaz, com null). */
     fun linkParsedItemProduct(index: Int, productId: Long?) {
         val current = _nfceState.value.parsedItems.toMutableList()
         if (index in current.indices) {
-            current[index] = current[index].copy(linkedProductId = productId)
+            current[index] = current[index].copy(linkedProductId = productId, linkSuggested = false)
             _nfceState.value = _nfceState.value.copy(parsedItems = current)
         }
     }

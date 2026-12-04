@@ -1,0 +1,161 @@
+package com.example.data.repository
+
+import com.example.data.local.ProductEntity
+
+/**
+ * Sugere o produto do estoque para um item de nota que não casou por código nem por nome
+ * exato. Os nomes do estoque costumam ser curtos ("CAFÉ") e os da nota longos e abreviados
+ * ("CAFE PILAO TRAD 500G"), então a regra é: todas as palavras do produto do estoque
+ * aparecem no nome da nota, depois de expandir as abreviações de cupom.
+ *
+ * Se mais de um produto servir, ganha o mais específico (mais letras casadas). Empate não
+ * gera sugestão. A tela mostra o resultado como sugestão para a pessoa conferir.
+ */
+object ProductNameSuggester {
+
+    /** Abreviações comuns em cupom fiscal. A chave já vem sem acento e em minúsculas. */
+    private val abbreviations: Map<String, List<String>> = mapOf(
+        "beb" to listOf("bebida"),
+        "refri" to listOf("refrigerante"),
+        "refrig" to listOf("refrigerante"),
+        "ref" to listOf("refrigerante"),
+        "bisc" to listOf("biscoito"),
+        "biscoite" to listOf("biscoito"),
+        "amac" to listOf("amaciante"),
+        "desinf" to listOf("desinfetante"),
+        "hig" to listOf("higienico"),
+        "pap" to listOf("papel"),
+        "marg" to listOf("margarina"),
+        "mant" to listOf("manteiga"),
+        "qjo" to listOf("queijo"),
+        "qj" to listOf("queijo"),
+        "muss" to listOf("mussarela"),
+        "mucarela" to listOf("mussarela"),
+        "iog" to listOf("iogurte"),
+        "iogur" to listOf("iogurte"),
+        "yourgute" to listOf("iogurte"),
+        "iorgute" to listOf("iogurte"),
+        "sab" to listOf("sabao", "sabonete"),
+        "sabon" to listOf("sabonete"),
+        "det" to listOf("detergente"),
+        "deterg" to listOf("detergente"),
+        "lava" to listOf("detergente"),
+        "louca" to listOf("detergente"),
+        "sanit" to listOf("sanitaria"),
+        "acuc" to listOf("acucar"),
+        "acu" to listOf("acucar"),
+        "mac" to listOf("macarrao"),
+        "macarr" to listOf("macarrao"),
+        "fgo" to listOf("frango"),
+        "frgo" to listOf("frango"),
+        "file" to listOf("filezinho", "file"),
+        "choc" to listOf("chocolate"),
+        "chocol" to listOf("chocolate"),
+        "lte" to listOf("leite"),
+        "lt" to listOf("leite", "lata"),
+        "cx" to listOf("caixa"),
+        "uht" to listOf("caixa"),
+        "lat" to listOf("lata"),
+        "abs" to listOf("absorvente"),
+        "absorv" to listOf("absorvente"),
+        "sh" to listOf("shampoo"),
+        "shamp" to listOf("shampoo"),
+        "cond" to listOf("condicionador"),
+        "cr" to listOf("creme"),
+        "maion" to listOf("maionese"),
+        "sard" to listOf("sardinha"),
+        "azeit" to listOf("azeitona"),
+        "panet" to listOf("panettone"),
+        "chocot" to listOf("chocottone"),
+        "torr" to listOf("torrada"),
+        "goiab" to listOf("goiabada"),
+        "achoc" to listOf("achocolatado"),
+        "lamp" to listOf("lampada"),
+        "toal" to listOf("toalha"),
+        "cotonete" to listOf("cotonetes"),
+        "hast" to listOf("cotonetes"),
+        "floc" to listOf("flocao"),
+        "calab" to listOf("calabresa"),
+        "lingui" to listOf("linguica"),
+        "ling" to listOf("linguica"),
+        "pipoc" to listOf("pipoca"),
+        "dc" to listOf("doce")
+    )
+
+    /** Palavras que não ajudam a identificar o produto. */
+    private val stopWords = setOf(
+        "de", "da", "do", "das", "dos", "com", "c", "em", "e", "p", "para", "a", "o",
+        "un", "und", "unid", "kg", "g", "gr", "l", "ml", "pct", "pc", "fd", "tp", "s", "sc"
+    )
+
+    private val sizeToken = Regex("^\\d+([.,]\\d+)?(kg|g|gr|l|lt|ml|un|und|m|cm|mm|w|x)?$")
+
+    private fun tokens(name: String): List<String> =
+        ProductMatcher.normalizeProductName(name)
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .split(' ')
+            .filter { it.isNotBlank() && it !in stopWords && !sizeToken.matches(it) }
+
+    /** Palavras da nota, com as abreviações expandidas e pares vizinhos juntados ("coca cola" -> "cocacola"). */
+    private fun noteVocabulary(noteName: String): Set<String> {
+        val base = tokens(noteName)
+        val out = mutableSetOf<String>()
+        base.forEach { t ->
+            out.add(t)
+            abbreviations[t]?.let(out::addAll)
+        }
+        base.zipWithNext { a, b -> out.add(a + b) }
+        return out
+    }
+
+    /** Palavras do produto do estoque, já trocando a abreviação pela forma usada no dicionário. */
+    private fun stockWords(stockName: String): List<String> =
+        tokens(stockName).map { t -> abbreviations[t]?.singleOrNull() ?: t }
+
+    private fun wordFound(word: String, vocabulary: Set<String>): Boolean {
+        if (word in vocabulary) return true
+        return vocabulary.any { v ->
+            // "muss" na nota e "mussarela" no estoque; exige pelo menos 4 letras do prefixo.
+            (v.length >= 4 && word.startsWith(v)) ||
+                (word.length >= 4 && v.startsWith(word) && v.length - word.length <= 2) ||
+                (word.length >= 5 && v.length >= 5 && editDistanceAtMostOne(word, v))
+        }
+    }
+
+    private fun editDistanceAtMostOne(a: String, b: String): Boolean {
+        if (kotlin.math.abs(a.length - b.length) > 1) return false
+        var i = 0
+        var j = 0
+        var edits = 0
+        while (i < a.length && j < b.length) {
+            if (a[i] == b[j]) {
+                i++; j++
+                continue
+            }
+            if (++edits > 1) return false
+            when {
+                a.length > b.length -> i++
+                a.length < b.length -> j++
+                else -> { i++; j++ }
+            }
+        }
+        return edits + (a.length - i) + (b.length - j) <= 1
+    }
+
+    fun suggest(products: List<ProductEntity>, noteName: String): ProductEntity? {
+        val vocabulary = noteVocabulary(noteName)
+        if (vocabulary.isEmpty()) return null
+
+        val scored = products.mapNotNull { product ->
+            val words = stockWords(product.name)
+            if (words.isEmpty() || words.none { it.length >= 3 }) return@mapNotNull null
+            if (!words.all { wordFound(it, vocabulary) }) return@mapNotNull null
+            product to words.sumOf { it.length }
+        }.sortedByDescending { it.second }
+
+        val best = scored.firstOrNull() ?: return null
+        val second = scored.getOrNull(1)
+        if (second != null && second.second == best.second) return null
+        return best.first
+    }
+}
