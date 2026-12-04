@@ -388,7 +388,7 @@ internal fun NfcePortalWebViewDialog(
                                 val view = webViewRef
                                 if (view != null && SefazPortals.isOfficialPortalPageUrl(view.url.orEmpty())) {
                                     view.evaluateJavascript(
-                                        SefazPortals.buildFillKeyJs(nfceState.detectedKey),
+                                        SefazPortals.buildFillKeyJs(nfceState.detectedKey, allowFallback = true),
                                         null
                                     )
                                 }
@@ -432,6 +432,13 @@ internal fun NfcePortalWebViewDialog(
                             AndroidView(
                                 factory = { ctx ->
                                     WebView(ctx).apply {
+                                        // Sem MATCH_PARENT o WebView é medido como wrap_content e zera a
+                                        // altura do viewport do CSS (100vh = 0). Portais que dimensionam a
+                                        // página pela altura da tela, como o de SC, ficam em branco.
+                                        layoutParams = ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
                                         // Em aparelhos reais mantém aceleração por hardware (evita tela branca em CSS/CAPTCHA);
                                         // em emuladores ou após crash de rendernode usa camada de software.
                                         setLayerType(

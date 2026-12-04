@@ -257,15 +257,31 @@ object SefazPortals {
         return portal.url
     }
 
-    fun buildFillKeyJs(accessKey: String): String {
+    /**
+     * Preenche o campo da chave de acesso. Na chamada automática (ao terminar de carregar a
+     * página) só usa um campo que pareça de chave; o primeiro campo visível fica para o botão
+     * "Preencher Chave". Campos de filtro e busca nunca recebem a chave: na página da nota de
+     * SC o único campo é "Filtrar itens...", e a chave ali esconde todos os produtos.
+     */
+    fun buildFillKeyJs(accessKey: String, allowFallback: Boolean = false): String {
         val safeKey = accessKey.replace(Regex("[^0-9]"), "").take(44)
+        val fallback = if (allowFallback) "true" else "false"
         return """
             (function() {
                 var inputs = Array.from(document.querySelectorAll('input[type="text"], input[type="search"], input[type="tel"], input[type="number"], input:not([type])'));
+                var hintOf = function(el) {
+                    return ((el.id || '') + ' ' + (el.name || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.title || '')).toLowerCase();
+                };
+                inputs = inputs.filter(function(el) {
+                    var hint = hintOf(el);
+                    return el.type !== 'search' &&
+                        hint.indexOf('filtr') < 0 && hint.indexOf('pesquis') < 0 &&
+                        hint.indexOf('busca') < 0 && hint.indexOf('search') < 0;
+                });
                 var target = inputs.find(function(el) {
-                    var hint = ((el.id || '') + ' ' + (el.name || '') + ' ' + (el.placeholder || '')).toLowerCase();
+                    var hint = hintOf(el);
                     return hint.indexOf('chave') >= 0 || hint.indexOf('chnfe') >= 0 || hint.indexOf('acesso') >= 0 || el.maxLength === 44 || el.maxLength === 54;
-                }) || inputs.find(function(el) { return el.offsetParent !== null; });
+                }) || ($fallback ? inputs.find(function(el) { return el.offsetParent !== null; }) : null);
                 if (target) {
                     target.focus();
                     if (target.maxLength > 0 && target.maxLength < 54) {
@@ -316,13 +332,27 @@ object SefazPortals {
                 var qtyMatch = text.match(/Qtde\.?:?\s*([0-9.,]+)/i);
                 var unMatch = text.match(/\b(?:UN|Unid|Unidade)\.?:?\s*([A-Za-zÀ-ÿ]{1,6})/i);
                 var priceMatch = text.match(/Vl\.?\s*Unit\.?:?\s*(?:R\$)?\s*([0-9.,]+)/i);
+                // Layout SVRS/SC: cada campo tem a própria classe. Sem espaço entre os campos,
+                // o texto da linha fica "UN: UNVl. Unit." e a regex pegaria "Vl" como unidade.
+                var field = function(cls) {
+                    var el = tr.querySelector(cls);
+                    if (!el) return '';
+                    var label = el.querySelector('strong');
+                    var t = (el.innerText || el.textContent || '');
+                    if (label) t = t.replace(label.innerText || label.textContent || '', '');
+                    return t.replace(/[()]/g, ' ').replace(/C[oó]digo:/i, '').replace(/\s+/g, ' ').trim();
+                };
+                var codeField = field('.RCod');
+                var qtyField = field('.Rqtd');
+                var unitField = field('.RUN');
+                var priceField = field('.RvlUnit');
                 if (name) {
                     items.push({
-                        code: codeMatch ? codeMatch[1] : '',
+                        code: codeField || (codeMatch ? codeMatch[1] : ''),
                         name: name,
-                        qty: qtyMatch ? qtyMatch[1] : '1',
-                        unit: unMatch ? unMatch[1] : 'un',
-                        unitPrice: priceMatch ? priceMatch[1] : '0'
+                        qty: qtyField || (qtyMatch ? qtyMatch[1] : '1'),
+                        unit: unitField || (unMatch ? unMatch[1] : 'un'),
+                        unitPrice: priceField || (priceMatch ? priceMatch[1] : '0')
                     });
                 }
             });
