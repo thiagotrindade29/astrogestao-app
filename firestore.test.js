@@ -898,3 +898,103 @@ test("App version config: signed-in users can read appConfig/android, but list a
     })
   );
 });
+
+// Item 1.4 da auditoria: papel, histórico de movimentações e contador de códigos.
+function movementDoc(localId, productId, memberUids) {
+  return {
+    householdId: HOUSEHOLD_ID,
+    memberUids,
+    localId,
+    productId,
+    productNameSnapshot: "Arroz 5kg",
+    productUnitSnapshot: "un",
+    type: "ENTRADA",
+    quantityDelta: 1.0,
+    previousBalance: 1.0,
+    newBalance: 2.0,
+    unitPrice: 24.9,
+    totalValue: 24.9,
+    reason: "Compra",
+    authorName: "Alice",
+    timestampMillis: 1700000000000,
+    createdAt: pastDate(20000),
+    updatedAt: pastDate(20000),
+  };
+}
+
+test("Morador não se promove, não apaga histórico solto e não volta o contador", async () => {
+  await seedAliceHouseholdWithData();
+  await seedUserProfile(BOB_UID, "Bob");
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  await assertSucceeds(joinBatch(bobDb, BOB_UID, INVITE_CODE));
+  const members = [ALICE_UID, BOB_UID];
+  const hh = (db) => db.collection("households").doc(HOUSEHOLD_ID);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const h = db.collection("households").doc(HOUSEHOLD_ID);
+    await h.update({ memberUids: members, nextProductSeq: 50 });
+    await h.collection("stockMovements").doc("900").set(movementDoc(900, 100, members));
+    await h.collection("stockMovements").doc("901").set(movementDoc(901, 100, members));
+    await h.collection("stockMovements").doc("902").set(movementDoc(902, 100, members));
+  });
+
+  const bobMember = (role) => ({
+    householdId: HOUSEHOLD_ID,
+    memberUids: members,
+    uid: BOB_UID,
+    localId: 2002,
+    name: "Bob",
+    email: "bob@example.com",
+    role,
+    createdAtMillis: 1700000000000,
+    createdAt: pastDate(1000),
+    updatedAt: pastDate(1000),
+  });
+
+  // (a) Papel: Bob entra como Morador, não como Administrador
+  await assertFails(hh(bobDb).collection("members").doc(BOB_UID).set(bobMember("Administrador")));
+  // nem cria documento de membro com a conta de outra pessoa
+  await assertFails(
+    hh(bobDb).collection("members").doc(CHARLIE_UID).set({ ...bobMember("Morador"), uid: CHARLIE_UID })
+  );
+  await assertSucceeds(hh(bobDb).collection("members").doc(BOB_UID).set(bobMember("Morador")));
+  // nem se promove depois
+  await assertFails(
+    hh(bobDb).collection("members").doc(BOB_UID).update({ role: "Administrador", updatedAt: pastDate(500) })
+  );
+  // nem rebaixa a dona
+  await assertFails(
+    hh(bobDb).collection("members").doc(ALICE_UID).update({ role: "Morador", updatedAt: pastDate(500) })
+  );
+  // Operador sem conta pode ter qualquer rótulo
+  await assertSucceeds(
+    hh(bobDb).collection("members").doc("op_1").set({ ...bobMember("Administrador"), uid: "", name: "Diarista" })
+  );
+  // A dona troca papéis
+  await assertSucceeds(
+    hh(aliceDb).collection("members").doc(BOB_UID).update({ role: "Administrador", updatedAt: pastDate(500) })
+  );
+
+  // (b) Histórico: Bob não apaga movimentação de produto que continua existindo
+  await assertFails(hh(bobDb).collection("stockMovements").doc("900").delete());
+  // mas apaga junto com o produto, no mesmo lote (deleteProduct da versão 1.1.1)
+  const removeProduct = bobDb.batch();
+  removeProduct.delete(hh(bobDb).collection("products").doc("100"));
+  removeProduct.delete(hh(bobDb).collection("stockMovements").doc("900"));
+  removeProduct.delete(hh(bobDb).collection("stockMovements").doc("901"));
+  await assertSucceeds(removeProduct.commit());
+  // Depois que o produto sumiu, a movimentação que sobrou só sai pela dona
+  await assertFails(hh(bobDb).collection("stockMovements").doc("902").delete());
+  await assertSucceeds(hh(aliceDb).collection("stockMovements").doc("902").delete());
+
+  // (c) Contador: Bob avança em passos limitados, não volta nem salta para o fim
+  await assertFails(hh(bobDb).update({ nextProductSeq: 10, updatedAt: pastDate(400) }));
+  await assertFails(hh(bobDb).update({ nextProductSeq: 10000000, updatedAt: pastDate(400) }));
+  await assertSucceeds(hh(bobDb).update({ nextProductSeq: 60, updatedAt: pastDate(400) }));
+  // nem troca o código de convite
+  await assertFails(hh(bobDb).update({ inviteCode: "BOBC0DE9", updatedAt: pastDate(300) }));
+  // A dona pode voltar o contador (restauração de backup)
+  await assertSucceeds(hh(aliceDb).update({ nextProductSeq: 7, updatedAt: pastDate(200) }));
+});

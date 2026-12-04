@@ -1356,6 +1356,10 @@ class AstroViewModel(
 
     fun importBackupFromUri(context: Context, uri: Uri) {
         val ready = activeReadyState() ?: return
+        if (currentUserId.isBlank() || ready.household.ownerUid != currentUserId) {
+            _snackbarMessages.tryEmit("Só o dono da casa pode restaurar um backup.")
+            return
+        }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {

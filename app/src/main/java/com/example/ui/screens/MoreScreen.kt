@@ -924,17 +924,20 @@ private fun UsersAndSettingsTab(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Exportar", maxLines = 1, softWrap = false)
                         }
-                        OutlinedButton(
-                            onClick = {
-                                restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("restore_backup_button")
-                        ) {
-                            Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Restaurar", maxLines = 1, softWrap = false)
+                        // Restaurar troca todo o histórico da casa; as regras só deixam o dono fazer isso.
+                        if (uiState.isHouseholdOwner) {
+                            OutlinedButton(
+                                onClick = {
+                                    restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("restore_backup_button")
+                            ) {
+                                Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Restaurar", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
 

@@ -178,14 +178,19 @@ class FirestoreAstroRepository(
                 .filter { it.reference.path !in keep }
                 .forEach { doc -> ops.add { batch -> batch.delete(doc.reference) } }
         }
-        ops.add { batch ->
-            batch.update(
-                hhRef,
-                mapOf(
-                    "nextProductSeq" to entry.previousNextProductSeq.coerceIn(1L, 10_000_000L),
-                    "updatedAt" to FieldValue.serverTimestamp()
+        // As regras só deixam o dono voltar o contador. Para os outros moradores ele fica
+        // mais alto, o que só pula códigos.
+        val ownerUid = hhRef.get().await().getString("ownerUid")
+        if (ownerUid != null && ownerUid == auth.currentUser?.uid) {
+            ops.add { batch ->
+                batch.update(
+                    hhRef,
+                    mapOf(
+                        "nextProductSeq" to entry.previousNextProductSeq.coerceIn(1L, 10_000_000L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            )
+            }
         }
         commitChunkedOps(ops)
     }
@@ -2186,7 +2191,8 @@ class FirestoreAstroRepository(
                 batch.update(
                     hhRef,
                     mapOf(
-                        "nextProductSeq" to 7L,
+                        // Nunca volta o contador: morador que não é dono só pode avançá-lo.
+                        "nextProductSeq" to maxOf(household.nextProductSeq, 7L),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )

@@ -1,0 +1,13 @@
+{
+  "name": "astrogestao-firestore-rules-tests",
+  "private": true,
+  "description": "Testes das regras do Firestore (firestore.rules) no emulador",
+  "scripts": {
+    "test:rules": "firebase emulators:exec --only firestore --project demo-astrogestao \"node --test firestore.test.js\""
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "6.0.0",
+    "firebase": "13.4.0",
+    "firebase-tools": "14.27.0"
+  }
+}
