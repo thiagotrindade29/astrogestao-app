@@ -39,8 +39,6 @@
     <string name="action_import_nfce">Importar Cupom / NF-e</string>
     <string name="kpi_registered_products">TOTAL DE PRODUTOS</string>
     <string name="kpi_registered_sub">%1$s unidades em estoque</string>
-    <string name="kpi_units_in_stock">UNIDADES EM ESTOQUE</string>
-    <string name="kpi_units_sub">Soma de todas as quantidades</string>
     <string name="kpi_estimated_value">VALOR ESTIMADO TOTAL</string>
     <string name="kpi_estimated_sub">Baseado no preço unitário</string>
     <string name="kpi_restock_alerts">ITENS EM REPOSIÇÃO</string>
@@ -51,15 +49,6 @@
     <string name="action_see_history">Ver histórico</string>
 
     <!-- Importação NFC-e -->
-    <string name="nfce_title">Importar Cupom / NFC-e</string>
-    <string name="nfce_subtitle">Consulte a SEFAZ da sua região, envie o XML da nota ou cole o link/chave de 44 dígitos.</string>
-    <string name="nfce_input_hint">Cole o link do QR Code, chave de 44 dígitos ou texto do cupom…</string>
-    <string name="nfce_portal_label">Portal SEFAZ Regional</string>
-    <string name="nfce_open_portal">Abrir Portal SEFAZ</string>
-    <string name="nfce_fetch_url">Consultar Link / Extrair</string>
-    <string name="nfce_import_xml">Importar XML</string>
-    <string name="nfce_fill_key">Preencher Chave</string>
-    <string name="nfce_extract_page">Extrair Itens da Página</string>
 
     <string name="section_restock_title">Lista de Compras / Reposição</string>
     <string name="section_restock_subtitle">Produtos com estoque igual ou abaixo do mínimo configurado</string>
@@ -111,7 +100,6 @@
     <string name="tab_categories">Categorias</string>
     <string name="tab_users">Usuários</string>
     <string name="action_new_category">+ Nova Categoria</string>
-    <string name="action_new_user">+ Novo Usuário</string>
     <string name="action_logout">Sair</string>
     <string name="movements_empty">Nenhuma movimentação registrada ainda. Entradas, saídas e ajustes aparecem aqui com auditoria completa.</string>
 
@@ -140,8 +128,6 @@
     <string name="confirm_sample_body">Isto apaga %1$d produto(s), %2$d movimentação(ões) e %3$d compra(s) da casa, para todos os moradores, e coloca o catálogo de exemplo no lugar. Exporte um backup antes se quiser guardar os dados atuais.</string>
     <string name="action_replace">Substituir</string>
     <string name="section_backup_beta">Backup, Versão e Feedback</string>
-    <string name="action_export_backup">Exportar Backup (.json)</string>
-    <string name="action_restore_backup">Restaurar Backup (.json)</string>
     <string name="action_share_diagnostics">Enviar Diagnóstico / Feedback</string>
     <string name="confirm_restore_title">Restaurar backup?</string>
     <string name="confirm_restore_body">A restauração apaga %1$d produto(s), %2$d movimentação(ões) e %3$d compra(s) da casa, para todos os moradores, e coloca no lugar os dados do arquivo selecionado. Se a conexão cair no meio, o app desfaz ou conclui a troca quando voltar.</string>

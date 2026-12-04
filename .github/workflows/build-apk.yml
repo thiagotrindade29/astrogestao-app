@@ -170,6 +170,10 @@ jobs:
       - name: Run unit and Robolectric tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
+      - name: Lint (release)
+        # Erros do lint derrubam o build; avisos ficam no relatório.
+        run: ./gradlew :app:lintRelease --no-daemon --stacktrace
+
       - name: Build Debug and Release APKs
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}

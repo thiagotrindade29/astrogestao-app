@@ -140,6 +140,13 @@ object LowStockNotificationHelper {
             .setContentIntent(pendingIntent)
             .build()
 
+        // Checagem no mesmo ponto do notify(): sem a permissão do Android 13+ não há o que mostrar.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
         return runCatching {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
             true
