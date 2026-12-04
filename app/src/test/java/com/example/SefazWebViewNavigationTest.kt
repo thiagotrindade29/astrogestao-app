@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.data.nfce.SefazPortals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -65,6 +66,9 @@ class SefazWebViewNavigationTest {
         SefazPortals.allPortals.forEach { portal ->
             val expected = if (portal.ufSigla == "CE" || portal.ufSigla == "MA") "http://" else "https://"
             assertTrue(portal.ufSigla, portal.url.startsWith(expected))
+            // Inclui o endereço do PA, que tem fragmento (#/consulta)
+            assertEquals(portal.ufSigla, portal.url, SefazPortals.sanitizeSefazUrl(portal.url))
+            assertTrue(portal.ufSigla, SefazPortals.isOfficialPortalPageUrl(portal.url))
         }
     }
 }
