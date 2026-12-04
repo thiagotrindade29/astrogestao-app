@@ -5,4 +5,9 @@
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+    <!-- Consulta de NFC-e do CE e do MA só funciona por HTTP (item 4.1 da auditoria). -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">nfce.sefaz.ce.gov.br</domain>
+        <domain includeSubdomains="false">www.nfce.sefaz.ma.gov.br</domain>
+    </domain-config>
 </network-security-config>
