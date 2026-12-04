@@ -107,7 +107,8 @@ object SefazPortals {
         val scheme = uri.scheme?.lowercase() ?: return null
         if (scheme != "https" && scheme != "http") return null
         if (!uri.userInfo.isNullOrBlank()) return null
-        if (uri.port != -1 && uri.port != 443 && uri.port != 80) return null
+        // 444: o portal de Pernambuco (nfce.sefaz.pe.gov.br:444) usa essa porta.
+        if (uri.port != -1 && uri.port !in setOf(80, 443, 444)) return null
         val host = uri.host?.lowercase() ?: return null
         if (isPrivateOrLoopbackHost(host)) return null
         val isGovDomain = host.endsWith(".gov.br") || host in knownPortalHosts
@@ -141,6 +142,24 @@ object SefazPortals {
         if (!uri.userInfo.isNullOrBlank()) return false
         val host = uri.host?.lowercase() ?: return false
         return !isPrivateOrLoopbackHost(host)
+    }
+
+    /**
+     * Página principal da WebView: só portais oficiais (.gov.br ou hosts do catálogo).
+     * Iframes (reCAPTCHA, hCaptcha) seguem a regra mais ampla de [isAllowedWebViewNavigationUrl],
+     * mas o script de extração só roda quando a página principal passa por aqui.
+     */
+    fun isOfficialPortalPageUrl(rawUrl: String): Boolean {
+        if (!isAllowedWebViewNavigationUrl(rawUrl)) return false
+        val host = runCatching {
+            java.net.URI(
+                rawUrl.trim().let { url ->
+                    val q = url.indexOf('?')
+                    if (q >= 0) url.substring(0, q) else url
+                }
+            ).host
+        }.getOrNull()?.lowercase() ?: return false
+        return host.endsWith(".gov.br") || host in knownPortalHosts
     }
 
     fun upgradeGovHttpRedirect(rawUrl: String): String? {

@@ -34,6 +34,7 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
 private const val AUTH_TAG = "Auth"
+const val MIN_NEW_PASSWORD_LENGTH = 8
 
 internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
@@ -68,7 +69,7 @@ private fun mapFirebaseAuthError(error: Exception): String {
             "ERROR_EMAIL_ALREADY_IN_USE" ->
                 "Este e-mail já está cadastrado. Use \"Entrar\", \"Entrar com Google\" ou \"Esqueci minha senha\"."
             "ERROR_WEAK_PASSWORD" ->
-                "A senha precisa ter pelo menos 6 caracteres."
+                "A senha precisa ter pelo menos $MIN_NEW_PASSWORD_LENGTH caracteres."
             "ERROR_USER_DISABLED" ->
                 "Esta conta foi desativada no Firebase."
             "ERROR_TOO_MANY_REQUESTS" ->
@@ -131,8 +132,9 @@ fun onEmailSignUpClicked(
         onAuthError("Informe um endereço de e-mail válido.")
         return
     }
-    if (password.length < 6) {
-        onAuthError("A senha deve ter pelo menos 6 caracteres.")
+    // Só para contas novas: quem já tem senha de 6 ou 7 caracteres continua entrando.
+    if (password.length < MIN_NEW_PASSWORD_LENGTH) {
+        onAuthError("A senha deve ter pelo menos $MIN_NEW_PASSWORD_LENGTH caracteres.")
         return
     }
     if (password != confirmPassword) {
@@ -147,6 +149,9 @@ fun onEmailSignUpClicked(
                 runCatching {
                     user.updateProfile(userProfileChangeRequest { displayName = trimmedName }).await()
                 }
+                // O e-mail aparece para os outros moradores: confirma que pertence a quem se cadastrou.
+                runCatching { user.sendEmailVerification().await() }
+                    .onFailure { Log.w(AUTH_TAG, "Falha ao enviar verificação de e-mail: ${it.javaClass.simpleName}") }
             }
             onAuthSuccess()
         } catch (e: CancellationException) {

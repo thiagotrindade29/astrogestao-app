@@ -109,9 +109,8 @@ import com.example.ui.viewmodel.NfceImportState
 import kotlinx.coroutines.delay
 
 internal fun openUrlInExternalBrowser(context: android.content.Context, url: String) {
-    val safeUrl = SefazPortals.sanitizeSefazUrl(url)
-        ?: url.trim().takeIf { SefazPortals.isAllowedWebViewNavigationUrl(it) }
-        ?: return
+    // Só portais oficiais: a URL pode vir de uma página carregada na WebView.
+    val safeUrl = SefazPortals.sanitizeSefazUrl(url) ?: return
     runCatching {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -334,8 +333,9 @@ internal fun NfcePortalWebViewDialog(
     LaunchedEffect(resolvedFallbackUrl, retryAttempt, rendererCrashed, nfceState.showWebPortal, nfceState.parsedItems.isNotEmpty()) {
         while (!rendererCrashed && nfceState.showWebPortal && nfceState.parsedItems.isEmpty()) {
             delay(1200L)
-            if (webErrorMessage == null) {
-                webViewRef?.evaluateJavascript(SefazPortals.WEBVIEW_EXTRACTION_JS) { raw ->
+            val view = webViewRef
+            if (webErrorMessage == null && view != null && SefazPortals.isOfficialPortalPageUrl(view.url.orEmpty())) {
+                view.evaluateJavascript(SefazPortals.WEBVIEW_EXTRACTION_JS) { raw ->
                     if (!raw.isNullOrBlank() && raw != "null" && raw != "\"\"") {
                         onWebViewExtracted(raw, true)
                     }
@@ -385,10 +385,13 @@ internal fun NfcePortalWebViewDialog(
                     if (nfceState.detectedKey != null && !rendererCrashed) {
                         OutlinedButton(
                             onClick = {
-                                webViewRef?.evaluateJavascript(
-                                    SefazPortals.buildFillKeyJs(nfceState.detectedKey),
-                                    null
-                                )
+                                val view = webViewRef
+                                if (view != null && SefazPortals.isOfficialPortalPageUrl(view.url.orEmpty())) {
+                                    view.evaluateJavascript(
+                                        SefazPortals.buildFillKeyJs(nfceState.detectedKey),
+                                        null
+                                    )
+                                }
                             },
                             enabled = webViewRef != null,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
@@ -453,7 +456,7 @@ internal fun NfcePortalWebViewDialog(
                                         settings.allowFileAccessFromFileURLs = false
                                         @Suppress("DEPRECATION")
                                         settings.allowUniversalAccessFromFileURLs = false
-                                        settings.safeBrowsingEnabled = false
+                                        settings.safeBrowsingEnabled = true
                                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                         settings.builtInZoomControls = true
                                         settings.displayZoomControls = false
@@ -469,12 +472,19 @@ internal fun NfcePortalWebViewDialog(
                                                 request: WebResourceRequest?
                                             ): Boolean {
                                                 val reqUrl = request?.url?.toString().orEmpty()
-                                                if (SefazPortals.isAllowedWebViewNavigationUrl(reqUrl)) {
-                                                    return false
+                                                val isMainFrame = request?.isForMainFrame == true
+                                                // Página principal só em portal oficial; iframes (CAPTCHA) seguem a regra ampla.
+                                                val allowed = if (isMainFrame) {
+                                                    SefazPortals.isOfficialPortalPageUrl(reqUrl)
+                                                } else {
+                                                    SefazPortals.isAllowedWebViewNavigationUrl(reqUrl)
                                                 }
+                                                if (allowed) return false
                                                 val upgraded = SefazPortals.upgradeGovHttpRedirect(reqUrl)
-                                                if (upgraded != null && request?.isForMainFrame == true) {
+                                                if (upgraded != null && isMainFrame) {
                                                     view?.loadUrl(upgraded)
+                                                } else if (isMainFrame) {
+                                                    webErrorMessage = "A página tentou abrir um endereço fora dos portais oficiais da SEFAZ e foi bloqueada. Volte, tente de novo ou tire uma foto do cupom."
                                                 }
                                                 return true
                                             }
@@ -492,12 +502,16 @@ internal fun NfcePortalWebViewDialog(
                                                 if (!url.isNullOrBlank()) {
                                                     currentUrl = url
                                                 }
-                                                nfceState.detectedKey?.let { key ->
-                                                    view?.evaluateJavascript(SefazPortals.buildFillKeyJs(key), null)
-                                                }
-                                                view?.evaluateJavascript(SefazPortals.WEBVIEW_EXTRACTION_JS) { raw ->
-                                                    if (!raw.isNullOrBlank()) {
-                                                        onWebViewExtracted(raw, true)
+                                                // Chave e extração só em portal oficial: o resultado vira produtos importáveis.
+                                                val official = SefazPortals.isOfficialPortalPageUrl(view?.url ?: url.orEmpty())
+                                                if (official) {
+                                                    nfceState.detectedKey?.let { key ->
+                                                        view?.evaluateJavascript(SefazPortals.buildFillKeyJs(key), null)
+                                                    }
+                                                    view?.evaluateJavascript(SefazPortals.WEBVIEW_EXTRACTION_JS) { raw ->
+                                                        if (!raw.isNullOrBlank()) {
+                                                            onWebViewExtracted(raw, true)
+                                                        }
                                                     }
                                                 }
                                                 // Detecta página em branco retornada por bloqueio anti-bot/VPN da SEFAZ
@@ -686,9 +700,14 @@ internal fun NfcePortalWebViewDialog(
                     }
                     Button(
                         onClick = {
-                            webViewRef?.evaluateJavascript(SefazPortals.WEBVIEW_EXTRACTION_JS) { raw ->
-                                val clean = raw?.takeUnless { it == "null" || it == "\"\"" }.orEmpty()
-                                onWebViewExtracted(clean, false)
+                            val view = webViewRef
+                            if (view != null && SefazPortals.isOfficialPortalPageUrl(view.url.orEmpty())) {
+                                view.evaluateJavascript(SefazPortals.WEBVIEW_EXTRACTION_JS) { raw ->
+                                    val clean = raw?.takeUnless { it == "null" || it == "\"\"" }.orEmpty()
+                                    onWebViewExtracted(clean, false)
+                                }
+                            } else {
+                                onWebViewExtracted("", false)
                             }
                         },
                         enabled = !rendererCrashed && webViewRef != null,
