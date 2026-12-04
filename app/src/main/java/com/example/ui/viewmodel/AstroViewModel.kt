@@ -1938,6 +1938,15 @@ class AstroViewModel(
         }
     }
 
+    /** Liga o item da nota a um produto do estoque (ou desfaz, com null). */
+    fun linkParsedItemProduct(index: Int, productId: Long?) {
+        val current = _nfceState.value.parsedItems.toMutableList()
+        if (index in current.indices) {
+            current[index] = current[index].copy(linkedProductId = productId)
+            _nfceState.value = _nfceState.value.copy(parsedItems = current)
+        }
+    }
+
     fun confirmNfceImport(onSuccess: () -> Unit) {
         val state = _nfceState.value
         if (state.isImporting) return

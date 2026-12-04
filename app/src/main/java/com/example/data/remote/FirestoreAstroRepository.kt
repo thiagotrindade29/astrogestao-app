@@ -1659,9 +1659,12 @@ class FirestoreAstroRepository(
             val workingProducts = existingProducts.toMutableList()
             val workingAliases = existingAliases.toMutableList()
             val matchedIds = mutableSetOf<Long>()
+            fun resolveMatch(parsed: ParsedNfceItem, cleanCode: String): ProductEntity? =
+                parsed.linkedProductId?.let { id -> workingProducts.firstOrNull { it.id == id } }
+                    ?: ProductMatcher.findCanonicalMatch(workingProducts, workingAliases, cleanCode, parsed.name)
             val potentialNewCount = selected.count { parsed ->
                 val cleanCode = parsed.code.trim().take(64)
-                val match = ProductMatcher.findCanonicalMatch(workingProducts, workingAliases, cleanCode, parsed.name)
+                val match = resolveMatch(parsed, cleanCode)
                 match?.let { matchedIds.add(it.id) }
                 match == null
             }
@@ -1685,7 +1688,7 @@ class FirestoreAstroRepository(
 
             selected.forEach { parsed ->
                 val cleanCode = parsed.code.trim().take(64)
-                val match = ProductMatcher.findCanonicalMatch(workingProducts, workingAliases, cleanCode, parsed.name)
+                val match = resolveMatch(parsed, cleanCode)
 
                 val normalizedParsedUnit = QuantityUnitHelper.normalizeUnit(parsed.unit)
                 val targetUnit = match?.let { QuantityUnitHelper.normalizeUnit(it.unit) } ?: normalizedParsedUnit

@@ -32,6 +32,42 @@ object ProductMatcher {
         return maxSeq + 1
     }
 
+    private val gtinLengths = setOf(8, 12, 13, 14)
+
+    /** Dígito verificador GS1 (pesos 3 e 1 a partir da direita) do corpo de um GTIN. */
+    fun gtinCheckDigit(body: String): Int {
+        var sum = 0
+        body.reversed().forEachIndexed { i, c -> sum += (c - '0') * if (i % 2 == 0) 3 else 1 }
+        return (10 - sum % 10) % 10
+    }
+
+    /** true para GTIN-8, UPC-A (12), EAN-13 e GTIN-14 com dígito verificador correto. */
+    fun isValidGtin(code: String): Boolean {
+        if (code.length !in gtinLengths || !code.all(Char::isDigit)) return false
+        return gtinCheckDigit(code.dropLast(1)) == code.last() - '0'
+    }
+
+    /**
+     * Chave usada para comparar códigos. Num GTIN válido os zeros à esquerda não contam
+     * (o UPC-A 012345678905 é o EAN-13 0012345678905) e o GTIN-14 de fardo (indicador 1 a 8)
+     * vira o código da unidade. Códigos internos de mercado ficam como estão, para que o
+     * "577" de um mercado não case com o "0000000000577" de outro.
+     */
+    fun codeMatchKey(rawCode: String): String {
+        val clean = rawCode.trim()
+        if (isValidGtin(clean)) {
+            val unit = if (clean.length == 14 && clean[0] in '1'..'8') {
+                val body = clean.substring(1, 13)
+                body + gtinCheckDigit(body)
+            } else {
+                clean
+            }
+            val significant = unit.trimStart('0')
+            if (significant.length >= 8) return significant
+        }
+        return clean.lowercase()
+    }
+
     fun findByCode(
         products: List<ProductEntity>,
         aliases: List<ProductAliasEntity>,
@@ -39,12 +75,13 @@ object ProductMatcher {
     ): ProductEntity? {
         val cleanCode = rawCode.trim()
         if (cleanCode.isBlank()) return null
+        val key = codeMatchKey(cleanCode)
 
         return products.firstOrNull {
             it.uniqueCode.equals(cleanCode, ignoreCase = true) ||
-                it.code.equals(cleanCode, ignoreCase = true)
+                (it.code.isNotBlank() && codeMatchKey(it.code) == key)
         } ?: aliases.firstOrNull {
-            it.externalCode.equals(cleanCode, ignoreCase = true)
+            it.externalCode.isNotBlank() && codeMatchKey(it.externalCode) == key
         }?.let { alias ->
             products.firstOrNull { it.id == alias.productId }
         }

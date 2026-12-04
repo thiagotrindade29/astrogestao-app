@@ -65,6 +65,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.camera.mlkit.vision.MlKitAnalyzer
 import com.example.R
+import com.example.data.repository.ProductMatcher
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
@@ -73,7 +74,10 @@ import com.google.mlkit.vision.barcode.common.Barcode
 @Composable
 fun BarcodeScannerDialog(
     onCodeDetected: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    // true na leitura de produto: só aceita código de barras GS1 com dígito verificador
+    // correto. Sem isso o QR Code do rótulo (um link) virava o código do produto.
+    productBarcodesOnly: Boolean = false
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -110,7 +114,19 @@ fun BarcodeScannerDialog(
 
     val barcodeScanner = remember {
         val options = BarcodeScannerOptions.Builder()
-            .setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS)
+            .let { builder ->
+                if (productBarcodesOnly) {
+                    builder.setBarcodeFormats(
+                        Barcode.FORMAT_EAN_13,
+                        Barcode.FORMAT_EAN_8,
+                        Barcode.FORMAT_UPC_A,
+                        Barcode.FORMAT_ITF,
+                        Barcode.FORMAT_CODE_128
+                    )
+                } else {
+                    builder.setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS)
+                }
+            }
             .build()
         BarcodeScanning.getClient(options)
     }
@@ -215,7 +231,11 @@ fun BarcodeScannerDialog(
                                         ) { result ->
                                             if (hasEmitted) return@MlKitAnalyzer
                                             val barcodes = result?.getValue(barcodeScanner)
-                                            val detected = barcodes?.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue
+                                            val detected = barcodes?.firstOrNull { code ->
+                                                val raw = code.rawValue?.trim()
+                                                !raw.isNullOrBlank() &&
+                                                    (!productBarcodesOnly || ProductMatcher.isValidGtin(raw))
+                                            }?.rawValue
                                             if (!detected.isNullOrBlank()) {
                                                 hasEmitted = true
                                                 onCodeDetected(detected.trim())
