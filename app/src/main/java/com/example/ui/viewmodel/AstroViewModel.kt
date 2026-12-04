@@ -25,6 +25,7 @@ import com.example.data.remote.FirestoreAstroRepository
 import com.example.data.remote.HouseholdDoc
 import com.example.data.remote.PendingReplacement
 import com.example.data.remote.unwrapFirestoreException
+import com.example.data.repository.CheckoutItemsSerializer
 import com.example.data.repository.PosCheckoutEntry
 import com.example.data.repository.ProductMatcher
 import com.example.data.repository.ProductNameSuggester
@@ -1946,11 +1947,15 @@ class AstroViewModel(
      */
     private fun prepareParsedItems(items: List<ParsedNfceItem>, defaultCat: Long?): List<ParsedNfceItem> {
         val state = uiState.value
+        val learned = state.checkouts
+            .flatMap { CheckoutItemsSerializer.decode(it.itemsSummaryJson) }
+            .filter { it.uniqueCode.isNotBlank() && it.name.isNotBlank() }
+            .map { ProductNameSuggester.LearnedName(it.name, it.uniqueCode) }
         return items.map { item ->
             val base = item.copy(categoryId = defaultCat)
             val exact = ProductMatcher.findCanonicalMatch(state.products, state.aliases, item.code, item.name)
             if (exact != null) return@map base
-            ProductNameSuggester.suggest(state.products, item.name)
+            ProductNameSuggester.suggest(state.products, item.name, learned)
                 ?.let { base.copy(linkedProductId = it.id, linkSuggested = true) }
                 ?: base
         }

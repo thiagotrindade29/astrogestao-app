@@ -142,7 +142,66 @@ object ProductNameSuggester {
         return edits + (a.length - i) + (b.length - j) <= 1
     }
 
-    fun suggest(products: List<ProductEntity>, noteName: String): ProductEntity? {
+    /** Nome que veio numa nota já importada e o produto (AST) em que ele entrou. */
+    data class LearnedName(val noteName: String, val uniqueCode: String)
+
+    /**
+     * Ordem das tentativas:
+     * 1. o mesmo nome já entrou antes num produto (veio de outro mercado, com outro código);
+     * 2. todas as palavras do produto do estoque aparecem no nome da nota;
+     * 3. o nome é parecido com um nome já importado ("DET LIQ LIMPOL" com "DET LIQ YPE NEUTRO").
+     *
+     * Os nomes aprendidos vêm das compras importadas: cada vínculo confirmado na prévia vira
+     * exemplo para as notas seguintes.
+     */
+    fun suggest(
+        products: List<ProductEntity>,
+        noteName: String,
+        learned: List<LearnedName> = emptyList()
+    ): ProductEntity? {
+        val byCode = products.associateBy { it.uniqueCode }
+        val target = ProductMatcher.normalizeProductName(noteName)
+        if (target.isBlank()) return null
+        learned.firstOrNull { ProductMatcher.normalizeProductName(it.noteName) == target }
+            ?.let { byCode[it.uniqueCode] }
+            ?.let { return it }
+        return suggestFromStockNames(products, noteName)
+            ?: suggestFromLearnedNames(byCode, noteName, learned)
+    }
+
+    /** Palavra na forma do dicionário: "det" e "detergente" viram a mesma coisa. */
+    private fun canonical(token: String): String = abbreviations[token]?.first() ?: token
+
+    private fun suggestFromLearnedNames(
+        byCode: Map<String, ProductEntity>,
+        noteName: String,
+        learned: List<LearnedName>
+    ): ProductEntity? {
+        val words = tokens(noteName).map(::canonical)
+        if (words.size < 2) return null
+        val wordSet = words.toSet()
+
+        val bestByProduct = mutableMapOf<String, Double>()
+        learned.forEach { pair ->
+            if (pair.uniqueCode !in byCode) return@forEach
+            val other = tokens(pair.noteName).map(::canonical)
+            // O tipo do produto costuma ser a primeira palavra do cupom ("DET", "BISC", "LEITE").
+            if (other.isEmpty() || other.first() != words.first()) return@forEach
+            val shared = wordSet.intersect(other.toSet()).size
+            if (shared < 2) return@forEach
+            val score = shared.toDouble() / maxOf(wordSet.size, other.toSet().size)
+            if (score < 0.5) return@forEach
+            bestByProduct[pair.uniqueCode] = maxOf(bestByProduct[pair.uniqueCode] ?: 0.0, score)
+        }
+
+        val ranked = bestByProduct.entries.sortedByDescending { it.value }
+        val best = ranked.firstOrNull() ?: return null
+        val second = ranked.getOrNull(1)
+        if (second != null && second.value == best.value) return null
+        return byCode[best.key]
+    }
+
+    private fun suggestFromStockNames(products: List<ProductEntity>, noteName: String): ProductEntity? {
         val vocabulary = noteVocabulary(noteName)
         if (vocabulary.isEmpty()) return null
 
