@@ -10,6 +10,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -35,6 +36,8 @@ import kotlinx.coroutines.withContext
 
 private const val AUTH_TAG = "Auth"
 const val MIN_NEW_PASSWORD_LENGTH = 8
+private const val NO_GOOGLE_ACCOUNT_MESSAGE =
+    "Nenhuma conta Google neste aparelho. Adicione uma em Configurações > Contas, ou entre com e-mail e senha."
 
 internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
@@ -220,6 +223,9 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w(AUTH_TAG, "Google Sign-In cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
+        } catch (e: NoCredentialException) {
+            Log.w(AUTH_TAG, "Google Sign-In sem conta Google no aparelho")
+            onAuthError(NO_GOOGLE_ACCOUNT_MESSAGE)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -308,6 +314,9 @@ fun reauthenticateWithGoogleForDeletion(
         } catch (e: GetCredentialCancellationException) {
             Log.w(AUTH_TAG, "Google reauth cancelled: ${e.message}")
             onCancelled()
+        } catch (e: NoCredentialException) {
+            Log.w(AUTH_TAG, "Google reauth sem conta Google no aparelho")
+            onError(NO_GOOGLE_ACCOUNT_MESSAGE)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

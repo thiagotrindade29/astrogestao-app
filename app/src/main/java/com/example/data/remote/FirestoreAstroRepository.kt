@@ -61,7 +61,9 @@ class FirestoreAstroRepository(
     )
 
     companion object {
-        private val idCounter = AtomicLong(1L)
+        // Começa num ponto sorteado por aparelho: dois aparelhos gravando no mesmo
+        // milissegundo só colidem se também tirarem o mesmo sufixo (1 em 1000).
+        private val idCounter = AtomicLong(SecureRandom().nextInt(1000).toLong())
         private val inviteRandom = SecureRandom()
         private const val INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         private const val BACKUP_FORMAT_VERSION = 1
@@ -940,16 +942,13 @@ class FirestoreAstroRepository(
                 null
             }
             val aliasData = aliasRef?.let { ref ->
-                nonNullMap(
-                    "householdId" to household.docId,
-                    "memberUids" to household.memberUids,
-                    "localId" to ref.id.toLong(),
-                    "productId" to localId,
-                    "externalCode" to cleanCode,
-                    "marketName" to "Catálogo",
-                    "createdAtMillis" to nowMillis,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
+                FirestoreDocFields.alias(
+                    household = household,
+                    localId = ref.id.toLong(),
+                    productId = localId,
+                    externalCode = cleanCode,
+                    marketName = "Catálogo",
+                    createdAtMillis = nowMillis
                 )
             }
 
@@ -988,24 +987,21 @@ class FirestoreAstroRepository(
                     ops.add { batch ->
                         batch.set(
                             mvRef,
-                            nonNullMap(
-                                "householdId" to household.docId,
-                                "memberUids" to household.memberUids,
-                                "localId" to mvId,
-                                "productId" to localId,
-                                "productNameSnapshot" to cleanName,
-                                "productUnitSnapshot" to cleanUnit,
-                                "type" to MovementType.ENTRADA.name,
-                                "quantityDelta" to cleanQty,
-                                "previousBalance" to 0.0,
-                                "newBalance" to cleanQty,
-                                "unitPrice" to cleanPrice,
-                                "totalValue" to cleanQty * cleanPrice,
-                                "reason" to "Cadastro inicial de estoque ($assignedUniqueCode)".take(300),
-                                "authorName" to cleanAuthor,
-                                "timestampMillis" to nowMillis,
-                                "createdAt" to FieldValue.serverTimestamp(),
-                                "updatedAt" to FieldValue.serverTimestamp()
+                            FirestoreDocFields.movement(
+                                household = household,
+                                localId = mvId,
+                                productId = localId,
+                                productNameSnapshot = cleanName,
+                                productUnitSnapshot = cleanUnit,
+                                type = MovementType.ENTRADA.name,
+                                quantityDelta = cleanQty,
+                                previousBalance = 0.0,
+                                newBalance = cleanQty,
+                                unitPrice = cleanPrice,
+                                totalValue = cleanQty * cleanPrice,
+                                reason = "Cadastro inicial de estoque ($assignedUniqueCode)".take(300),
+                                authorName = cleanAuthor,
+                                timestampMillis = nowMillis
                             )
                         )
                     }
@@ -1056,24 +1052,21 @@ class FirestoreAstroRepository(
                         val diff = cleanQty - liveQty
                         transaction.set(
                             mvRef,
-                            nonNullMap(
-                                "householdId" to household.docId,
-                                "memberUids" to household.memberUids,
-                                "localId" to mvId,
-                                "productId" to localId,
-                                "productNameSnapshot" to cleanName,
-                                "productUnitSnapshot" to cleanUnit,
-                                "type" to MovementType.AJUSTE.name,
-                                "quantityDelta" to diff,
-                                "previousBalance" to liveQty.coerceAtLeast(0.0),
-                                "newBalance" to cleanQty,
-                                "unitPrice" to cleanPrice,
-                                "totalValue" to abs(diff) * cleanPrice,
-                                "reason" to "Edição manual no catálogo ($assignedUniqueCode)".take(300),
-                                "authorName" to cleanAuthor,
-                                "timestampMillis" to nowMillis,
-                                "createdAt" to FieldValue.serverTimestamp(),
-                                "updatedAt" to FieldValue.serverTimestamp()
+                            FirestoreDocFields.movement(
+                                household = household,
+                                localId = mvId,
+                                productId = localId,
+                                productNameSnapshot = cleanName,
+                                productUnitSnapshot = cleanUnit,
+                                type = MovementType.AJUSTE.name,
+                                quantityDelta = diff,
+                                previousBalance = liveQty.coerceAtLeast(0.0),
+                                newBalance = cleanQty,
+                                unitPrice = cleanPrice,
+                                totalValue = abs(diff) * cleanPrice,
+                                reason = "Edição manual no catálogo ($assignedUniqueCode)".take(300),
+                                authorName = cleanAuthor,
+                                timestampMillis = nowMillis
                             )
                         )
                     }
@@ -1142,16 +1135,13 @@ class FirestoreAstroRepository(
                 ops.add { batch ->
                     batch.set(
                         aliasRef,
-                        nonNullMap(
-                            "householdId" to household.docId,
-                            "memberUids" to household.memberUids,
-                            "localId" to aliasId,
-                            "productId" to product.id,
-                            "externalCode" to cleanCode,
-                            "marketName" to marketName.trim().ifBlank { "Mercado" }.take(100),
-                            "createdAtMillis" to nowMillis,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
+                        FirestoreDocFields.alias(
+                            household = household,
+                            localId = aliasId,
+                            productId = product.id,
+                            externalCode = cleanCode,
+                            marketName = marketName.trim().ifBlank { "Mercado" }.take(100),
+                            createdAtMillis = nowMillis
                         )
                     )
                 }
@@ -1253,16 +1243,13 @@ class FirestoreAstroRepository(
                 if (cleanCode.isNotBlank() && existingAliases.none { it.externalCode.equals(cleanCode, ignoreCase = true) }) {
                     val aliasId = nextLocalId()
                     hhRef.collection("productAliases").document(aliasId.toString()).set(
-                        nonNullMap(
-                            "householdId" to household.docId,
-                            "memberUids" to household.memberUids,
-                            "localId" to aliasId,
-                            "productId" to matched.id,
-                            "externalCode" to cleanCode,
-                            "marketName" to marketName.trim().ifBlank { "Mercado" }.take(100),
-                            "createdAtMillis" to nowMillis,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
+                        FirestoreDocFields.alias(
+                            household = household,
+                            localId = aliasId,
+                            productId = matched.id,
+                            externalCode = cleanCode,
+                            marketName = marketName.trim().ifBlank { "Mercado" }.take(100),
+                            createdAtMillis = nowMillis
                         )
                     ).await()
                     linked = true
@@ -1307,16 +1294,13 @@ class FirestoreAstroRepository(
                 ops.add { batch ->
                     batch.set(
                         aliasRef,
-                        nonNullMap(
-                            "householdId" to household.docId,
-                            "memberUids" to household.memberUids,
-                            "localId" to aliasId,
-                            "productId" to newId,
-                            "externalCode" to cleanCode,
-                            "marketName" to marketName.trim().ifBlank { "Mercado" }.take(100),
-                            "createdAtMillis" to nowMillis,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
+                        FirestoreDocFields.alias(
+                            household = household,
+                            localId = aliasId,
+                            productId = newId,
+                            externalCode = cleanCode,
+                            marketName = marketName.trim().ifBlank { "Mercado" }.take(100),
+                            createdAtMillis = nowMillis
                         )
                     )
                 }
@@ -1407,24 +1391,21 @@ class FirestoreAstroRepository(
                 )
                 transaction.set(
                     mvRef,
-                    nonNullMap(
-                        "householdId" to household.docId,
-                        "memberUids" to household.memberUids,
-                        "localId" to mvId,
-                        "productId" to product.id,
-                        "productNameSnapshot" to liveName.take(160),
-                        "productUnitSnapshot" to liveUnit.ifBlank { "un" }.take(20),
-                        "type" to type.name,
-                        "quantityDelta" to delta,
-                        "previousBalance" to previous,
-                        "newBalance" to newBalance,
-                        "unitPrice" to effectivePrice,
-                        "totalValue" to abs(delta) * effectivePrice,
-                        "reason" to reason.trim().ifBlank { type.label }.take(300),
-                        "authorName" to cleanAuthor,
-                        "timestampMillis" to nowMillis,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
+                    FirestoreDocFields.movement(
+                        household = household,
+                        localId = mvId,
+                        productId = product.id,
+                        productNameSnapshot = liveName.take(160),
+                        productUnitSnapshot = liveUnit.ifBlank { "un" }.take(20),
+                        type = type.name,
+                        quantityDelta = delta,
+                        previousBalance = previous,
+                        newBalance = newBalance,
+                        unitPrice = effectivePrice,
+                        totalValue = abs(delta) * effectivePrice,
+                        reason = reason.trim().ifBlank { type.label }.take(300),
+                        authorName = cleanAuthor,
+                        timestampMillis = nowMillis
                     )
                 )
             }.await()
@@ -1607,24 +1588,21 @@ class FirestoreAstroRepository(
                     ops.add { batch ->
                         batch.set(
                             hhRef.collection("stockMovements").document(mvId.toString()),
-                            nonNullMap(
-                                "householdId" to household.docId,
-                                "memberUids" to household.memberUids,
-                                "localId" to mvId,
-                                "productId" to targetProduct.id,
-                                "productNameSnapshot" to targetProduct.name.take(160),
-                                "productUnitSnapshot" to targetProduct.unit.take(20),
-                                "type" to MovementType.ENTRADA.name,
-                                "quantityDelta" to stockQty,
-                                "previousBalance" to prevBalance,
-                                "newBalance" to prevBalance + stockQty,
-                                "unitPrice" to effectivePrice,
-                                "totalValue" to stockQty * effectivePrice,
-                                "reason" to reason,
-                                "authorName" to cleanAuthor,
-                                "timestampMillis" to nowMillis,
-                                "createdAt" to FieldValue.serverTimestamp(),
-                                "updatedAt" to FieldValue.serverTimestamp()
+                            FirestoreDocFields.movement(
+                                household = household,
+                                localId = mvId,
+                                productId = targetProduct.id,
+                                productNameSnapshot = targetProduct.name.take(160),
+                                productUnitSnapshot = targetProduct.unit.take(20),
+                                type = MovementType.ENTRADA.name,
+                                quantityDelta = stockQty,
+                                previousBalance = prevBalance,
+                                newBalance = prevBalance + stockQty,
+                                unitPrice = effectivePrice,
+                                totalValue = stockQty * effectivePrice,
+                                reason = reason,
+                                authorName = cleanAuthor,
+                                timestampMillis = nowMillis
                             )
                         )
                     }
@@ -1740,24 +1718,21 @@ class FirestoreAstroRepository(
                 ops.add { batch ->
                     batch.set(
                         hhRef.collection("stockMovements").document(mvId.toString()),
-                        nonNullMap(
-                            "householdId" to household.docId,
-                            "memberUids" to household.memberUids,
-                            "localId" to mvId,
-                            "productId" to targetProduct.id,
-                            "productNameSnapshot" to targetProduct.name.take(160),
-                            "productUnitSnapshot" to targetProduct.unit.take(20),
-                            "type" to MovementType.ENTRADA.name,
-                            "quantityDelta" to stockQty,
-                            "previousBalance" to prevBalance,
-                            "newBalance" to prevBalance + stockQty,
-                            "unitPrice" to effectivePrice,
-                            "totalValue" to stockQty * effectivePrice,
-                            "reason" to "$reasonLabel (${targetProduct.uniqueCode})".take(300),
-                            "authorName" to cleanAuthor,
-                            "timestampMillis" to nowMillis,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
+                        FirestoreDocFields.movement(
+                            household = household,
+                            localId = mvId,
+                            productId = targetProduct.id,
+                            productNameSnapshot = targetProduct.name.take(160),
+                            productUnitSnapshot = targetProduct.unit.take(20),
+                            type = MovementType.ENTRADA.name,
+                            quantityDelta = stockQty,
+                            previousBalance = prevBalance,
+                            newBalance = prevBalance + stockQty,
+                            unitPrice = effectivePrice,
+                            totalValue = stockQty * effectivePrice,
+                            reason = "$reasonLabel (${targetProduct.uniqueCode})".take(300),
+                            authorName = cleanAuthor,
+                            timestampMillis = nowMillis
                         )
                     )
                 }
@@ -1948,16 +1923,13 @@ class FirestoreAstroRepository(
             ops.add { batch ->
                 batch.set(
                     aliasRef,
-                    nonNullMap(
-                        "householdId" to household.docId,
-                        "memberUids" to household.memberUids,
-                        "localId" to aliasId,
-                        "productId" to targetProduct.id,
-                        "externalCode" to scannedCode,
-                        "marketName" to marketName.take(100),
-                        "createdAtMillis" to timestampMillis,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
+                    FirestoreDocFields.alias(
+                        household = household,
+                        localId = aliasId,
+                        productId = targetProduct.id,
+                        externalCode = scannedCode,
+                        marketName = marketName.take(100),
+                        createdAtMillis = timestampMillis
                     )
                 )
             }
@@ -2159,16 +2131,13 @@ class FirestoreAstroRepository(
                 ops.add { batch ->
                     batch.set(
                         hhRef.collection("productAliases").document(aliasId.toString()),
-                        nonNullMap(
-                            "householdId" to household.docId,
-                            "memberUids" to household.memberUids,
-                            "localId" to aliasId,
-                            "productId" to prodId,
-                            "externalCode" to extCode,
-                            "marketName" to market,
-                            "createdAtMillis" to now,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
+                        FirestoreDocFields.alias(
+                            household = household,
+                            localId = aliasId,
+                            productId = prodId,
+                            externalCode = extCode,
+                            marketName = market,
+                            createdAtMillis = now
                         )
                     )
                 }
@@ -2187,24 +2156,21 @@ class FirestoreAstroRepository(
                 ops.add { batch ->
                     batch.set(
                         hhRef.collection("stockMovements").document(mvId.toString()),
-                        nonNullMap(
-                            "householdId" to household.docId,
-                            "memberUids" to household.memberUids,
-                            "localId" to mvId,
-                            "productId" to mv.productId,
-                            "productNameSnapshot" to mv.productNameSnapshot,
-                            "productUnitSnapshot" to mv.productUnitSnapshot,
-                            "type" to mv.type.name,
-                            "quantityDelta" to mv.quantityDelta,
-                            "previousBalance" to mv.previousBalance,
-                            "newBalance" to mv.newBalance,
-                            "unitPrice" to mv.unitPrice,
-                            "totalValue" to mv.totalValue,
-                            "reason" to mv.reason,
-                            "authorName" to mv.authorName,
-                            "timestampMillis" to mv.timestampMillis,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
+                        FirestoreDocFields.movement(
+                            household = household,
+                            localId = mvId,
+                            productId = mv.productId,
+                            productNameSnapshot = mv.productNameSnapshot,
+                            productUnitSnapshot = mv.productUnitSnapshot,
+                            type = mv.type.name,
+                            quantityDelta = mv.quantityDelta,
+                            previousBalance = mv.previousBalance,
+                            newBalance = mv.newBalance,
+                            unitPrice = mv.unitPrice,
+                            totalValue = mv.totalValue,
+                            reason = mv.reason,
+                            authorName = mv.authorName,
+                            timestampMillis = mv.timestampMillis
                         )
                     )
                 }
@@ -2441,16 +2407,13 @@ class FirestoreAstroRepository(
                 ops.add { batch ->
                     batch.set(
                         hhRef.collection("productAliases").document(aliasId.toString()),
-                        nonNullMap(
-                            "householdId" to household.docId,
-                            "memberUids" to household.memberUids,
-                            "localId" to aliasId,
-                            "productId" to mappedProdId,
-                            "externalCode" to extCode,
-                            "marketName" to obj.optString("marketName", "").take(100),
-                            "createdAtMillis" to obj.optLong("createdAt", System.currentTimeMillis()).coerceAtLeast(0L),
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
+                        FirestoreDocFields.alias(
+                            household = household,
+                            localId = aliasId,
+                            productId = mappedProdId,
+                            externalCode = extCode,
+                            marketName = obj.optString("marketName", "").take(100),
+                            createdAtMillis = obj.optLong("createdAt", System.currentTimeMillis()).coerceAtLeast(0L)
                         )
                     )
                 }
@@ -2472,24 +2435,21 @@ class FirestoreAstroRepository(
                 ops.add { batch ->
                     batch.set(
                         hhRef.collection("stockMovements").document(mvId.toString()),
-                        nonNullMap(
-                            "householdId" to household.docId,
-                            "memberUids" to household.memberUids,
-                            "localId" to mvId,
-                            "productId" to mappedProdId,
-                            "productNameSnapshot" to obj.optString("productNameSnapshot", "Produto").ifBlank { "Produto" }.take(160),
-                            "productUnitSnapshot" to obj.optString("productUnitSnapshot", "un").ifBlank { "un" }.take(20),
-                            "type" to type.name,
-                            "quantityDelta" to obj.optDouble("quantityDelta", 0.0),
-                            "previousBalance" to obj.optDouble("previousBalance", 0.0).coerceAtLeast(0.0),
-                            "newBalance" to obj.optDouble("newBalance", 0.0).coerceAtLeast(0.0),
-                            "unitPrice" to obj.optDouble("unitPrice", 0.0).coerceAtLeast(0.0),
-                            "totalValue" to obj.optDouble("totalValue", 0.0).coerceAtLeast(0.0),
-                            "reason" to obj.optString("reason", "").take(300),
-                            "authorName" to obj.optString("authorName", "Morador").ifBlank { "Morador" }.take(100),
-                            "timestampMillis" to obj.optLong("timestampMillis", System.currentTimeMillis()).coerceAtLeast(0L),
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
+                        FirestoreDocFields.movement(
+                            household = household,
+                            localId = mvId,
+                            productId = mappedProdId,
+                            productNameSnapshot = obj.optString("productNameSnapshot", "Produto").ifBlank { "Produto" }.take(160),
+                            productUnitSnapshot = obj.optString("productUnitSnapshot", "un").ifBlank { "un" }.take(20),
+                            type = type.name,
+                            quantityDelta = obj.optDouble("quantityDelta", 0.0),
+                            previousBalance = obj.optDouble("previousBalance", 0.0).coerceAtLeast(0.0),
+                            newBalance = obj.optDouble("newBalance", 0.0).coerceAtLeast(0.0),
+                            unitPrice = obj.optDouble("unitPrice", 0.0).coerceAtLeast(0.0),
+                            totalValue = obj.optDouble("totalValue", 0.0).coerceAtLeast(0.0),
+                            reason = obj.optString("reason", "").take(300),
+                            authorName = obj.optString("authorName", "Morador").ifBlank { "Morador" }.take(100),
+                            timestampMillis = obj.optLong("timestampMillis", System.currentTimeMillis()).coerceAtLeast(0L)
                         )
                     )
                 }
