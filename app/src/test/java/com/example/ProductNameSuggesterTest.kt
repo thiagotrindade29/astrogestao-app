@@ -48,9 +48,18 @@ class ProductNameSuggesterTest {
     }
 
     @Test
+    fun `a primeira palavra desfaz o empate`() {
+        // CEREAL e NESCAL (NESCAU por uma letra) casam, mas o cupom começa com CEREAL.
+        assertEquals("AST-0007", sugestao("CEREAL NESTLE NESCAU 210G"))
+    }
+
+    @Test
     fun `nao sugere em caso de empate`() {
-        // CEREAL casa exato e NESCAL casa com NESCAU por uma letra: empate, sem sugestão.
-        assertNull(sugestao("CEREAL NESTLE NESCAU 210G"))
+        val sucos = listOf(
+            ProductEntity(id = 50, uniqueCode = "AST-0050", name = "SUCO UVA"),
+            ProductEntity(id = 51, uniqueCode = "AST-0051", name = "SUCO LIM")
+        )
+        assertNull(ProductNameSuggester.suggest(sucos, "SUCO UVA LIM 1L"))
     }
 
     private val lavaLouca = ProductEntity(id = 20, uniqueCode = "AST-0020", name = "SABÃO LAVA LOUÇA")
@@ -81,5 +90,34 @@ class ProductNameSuggesterTest {
     @Test
     fun `aprendido de produto apagado e ignorado`() {
         assertNull(ProductNameSuggester.suggest(listOf(biscoito), "DET LIQ LIMPOL 500ML", aprendidos))
+    }
+
+    @Test
+    fun `a primeira palavra do cupom define o tipo do produto`() {
+        val itens = listOf(
+            ProductEntity(id = 30, uniqueCode = "AST-0030", name = "CAFÉ"),
+            ProductEntity(id = 31, uniqueCode = "AST-0031", name = "MANTEIGA"),
+            ProductEntity(id = 32, uniqueCode = "AST-0032", name = "TORRADA")
+        )
+        assertNull(ProductNameSuggester.suggest(itens, "CHOC LACTA 85G CAFE"))
+        assertEquals("AST-0032", ProductNameSuggester.suggest(itens, "TORRADA DE MANTEIGA KG")?.uniqueCode)
+    }
+
+    @Test
+    fun `pedaco de palavra so vale na palavra cortada pelo limite do cupom`() {
+        val itens = listOf(
+            ProductEntity(id = 40, uniqueCode = "AST-0040", name = "MACARRÃO"),
+            ProductEntity(id = 41, uniqueCode = "AST-0041", name = "GOIABADA"),
+            ProductEntity(id = 42, uniqueCode = "AST-0042", name = "CALABRESA")
+        )
+        assertNull(ProductNameSuggester.suggest(itens, "MACA FUJI CRFO KG"))
+        assertNull(ProductNameSuggester.suggest(itens, "GOIABA KG"))
+        assertEquals("AST-0042", ProductNameSuggester.suggest(itens, "CALABRESA DEFUM SADI")?.uniqueCode)
+    }
+
+    @Test
+    fun `categoria generica antes do produto e pulada`() {
+        assertEquals("AST-0002", sugestao("REFRIG COCA COLA ZERO 2L"))
+        assertEquals("AST-0008", sugestao("ACHOC NESCAU 370G"))
     }
 }

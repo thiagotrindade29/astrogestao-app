@@ -55,6 +55,12 @@ object ProductNameSuggester {
         "lt" to listOf("leite", "lata"),
         "cx" to listOf("caixa"),
         "uht" to listOf("caixa"),
+        "feij" to listOf("feijao"),
+        "rosq" to listOf("rosquinha"),
+        "desf" to listOf("desfiado"),
+        "cerv" to listOf("cerveja"),
+        "pane" to listOf("panettone"),
+        "panetone" to listOf("panettone"),
         "lat" to listOf("lata"),
         "abs" to listOf("absorvente"),
         "absorv" to listOf("absorvente"),
@@ -88,6 +94,14 @@ object ProductNameSuggester {
         "un", "und", "unid", "kg", "g", "gr", "l", "ml", "pct", "pc", "fd", "tp", "s", "sc"
     )
 
+    /**
+     * Categorias que o cupom põe antes do produto ("BEB REFRI COCA COLA", "ACHOC NESCAU").
+     * Elas são puladas na hora de achar a palavra que diz o tipo do produto.
+     */
+    private val leadingCategories = setOf(
+        "beb", "bebida", "refri", "refrig", "ref", "refrigerante", "achoc", "achocolatado"
+    )
+
     private val sizeToken = Regex("^\\d+([.,]\\d+)?(kg|g|gr|l|lt|ml|un|und|m|cm|mm|w|x)?$")
 
     private fun tokens(name: String): List<String> =
@@ -112,12 +126,23 @@ object ProductNameSuggester {
     private fun stockWords(stockName: String): List<String> =
         tokens(stockName).map { t -> abbreviations[t]?.singleOrNull() ?: t }
 
-    private fun wordFound(word: String, vocabulary: Set<String>): Boolean {
+    /**
+     * Última palavra de um nome que chegou perto do limite do cupom (muitos mercados cortam a
+     * descrição em 20 letras: "ENROLADINHO CALABRE"). Só ela pode ser um pedaço de palavra.
+     */
+    private fun truncatedTail(noteName: String): String? {
+        val normalized = ProductMatcher.normalizeProductName(noteName).trim()
+        if (normalized.length < 18) return null
+        return tokens(noteName).lastOrNull()?.takeIf { it.length >= 4 }
+    }
+
+    private fun wordFound(word: String, vocabulary: Set<String>, tail: String? = null): Boolean {
         if (word in vocabulary) return true
+        // Pedaço de palavra só na palavra cortada pelo limite do cupom. Sem essa trava,
+        // "MACA" (maçã) virava "macarrao" e "GOIABA" virava "goiabada".
+        if (tail != null && word.startsWith(tail)) return true
         return vocabulary.any { v ->
-            // "muss" na nota e "mussarela" no estoque; exige pelo menos 4 letras do prefixo.
-            (v.length >= 4 && word.startsWith(v)) ||
-                (word.length >= 4 && v.startsWith(word) && v.length - word.length <= 2) ||
+            (word.length >= 4 && v.startsWith(word) && v.length - word.length <= 2) ||
                 (word.length >= 5 && v.length >= 5 && editDistanceAtMostOne(word, v))
         }
     }
@@ -204,11 +229,24 @@ object ProductNameSuggester {
     private fun suggestFromStockNames(products: List<ProductEntity>, noteName: String): ProductEntity? {
         val vocabulary = noteVocabulary(noteName)
         if (vocabulary.isEmpty()) return null
+        val noteTokens = tokens(noteName).dropWhile { it in leadingCategories }
+            .ifEmpty { tokens(noteName) }
+        val tail = truncatedTail(noteName)
+        // A primeira palavra do cupom é o tipo do produto. "CHOC LACTA 85G CAFE" é chocolate,
+        // não café; "TORRADA DE MANTEIGA" é torrada.
+        val first = noteTokens.first()
+        val firstVocabulary = buildSet {
+            add(first)
+            abbreviations[first]?.let(::addAll)
+            noteTokens.getOrNull(1)?.let { add(first + it) }
+        }
+        val firstTail = tail?.takeIf { noteTokens.size == 1 }
 
         val scored = products.mapNotNull { product ->
             val words = stockWords(product.name)
             if (words.isEmpty() || words.none { it.length >= 3 }) return@mapNotNull null
-            if (!words.all { wordFound(it, vocabulary) }) return@mapNotNull null
+            if (!words.all { wordFound(it, vocabulary, tail) }) return@mapNotNull null
+            if (words.none { wordFound(it, firstVocabulary, firstTail) }) return@mapNotNull null
             product to words.sumOf { it.length }
         }.sortedByDescending { it.second }
 
