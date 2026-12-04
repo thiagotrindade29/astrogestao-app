@@ -254,7 +254,15 @@ service cloud.firestore {
                          (
                            request.auth.uid in existing().memberUids &&
                            incoming().memberUids == existing().memberUids &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'inviteCode', 'nextProductSeq', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'inviteCode', 'nextProductSeq', 'updatedAt']) &&
+                           // O contador de códigos só anda para frente, em passos limitados; o dono pode
+                           // voltar o contador (restauração de backup e catálogo de exemplo).
+                           (
+                             request.auth.uid == existing().ownerUid ||
+                             (incoming().nextProductSeq >= existing().nextProductSeq &&
+                              incoming().nextProductSeq <= existing().nextProductSeq + 10000)
+                           ) &&
+                           (incoming().inviteCode == existing().inviteCode || request.auth.uid == existing().ownerUid)
                          ) ||
                          // Action: User joins household proving the current invite code (batched with users/{uid}.joinInviteCode)
                          (
@@ -307,7 +315,12 @@ service cloud.firestore {
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidHouseholdMember(incoming()) &&
-                         isHouseholdMemberAfter(householdId);
+                         isHouseholdMemberAfter(householdId) &&
+                         // Cada conta cria só o próprio documento; uid vazio é operador sem conta.
+                         (incoming().uid == '' || incoming().uid == request.auth.uid) &&
+                         // Administrador com conta só para quem é o dono depois do lote (casa nova).
+                         (incoming().role == 'Morador' || incoming().uid == '' ||
+                          getAfter(/databases/$(database)/documents/households/$(householdId)).data.ownerUid == request.auth.uid);
 
         allow update: if isSignedIn() &&
                          isValidId(householdId) &&
@@ -316,6 +329,9 @@ service cloud.firestore {
                          incoming().householdId == existing().householdId &&
                          incoming().createdAt == existing().createdAt &&
                          isValidTimestamp(incoming().updatedAt) &&
+                         // Só o dono troca papéis. Na transferência de posse quem grava é o dono que sai,
+                         // e get() ainda enxerga a casa antes do lote, com ele como dono.
+                         (incoming().role == existing().role || isCurrentHouseholdOwner(householdId)) &&
                          (
                            (
                              isHouseholdMember(householdId) &&
@@ -469,7 +485,18 @@ service cloud.firestore {
                          isHouseholdMember(householdId) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']);
 
-        allow delete: if isSignedIn() && isValidId(householdId) && isValidId(movementId) && isHouseholdMember(householdId);
+        // O histórico só é apagado pelo dono (restauração, catálogo de exemplo, exclusão da casa)
+        // ou junto com o produto, no mesmo lote: a versão 1.1.1 apaga as movimentações ao excluir
+        // um produto.
+        allow delete: if isSignedIn() && isValidId(householdId) && isValidId(movementId) && isHouseholdMember(householdId) &&
+                         (
+                           isCurrentHouseholdOwner(householdId) ||
+                           (
+                             existing().productId is int &&
+                             exists(/databases/$(database)/documents/households/$(householdId)/products/$(string(existing().productId))) &&
+                             !existsAfter(/databases/$(database)/documents/households/$(householdId)/products/$(string(existing().productId)))
+                           )
+                         );
       }
 
       // 3f. Market Checkouts

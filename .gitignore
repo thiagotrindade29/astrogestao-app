@@ -28,3 +28,6 @@ google-services*.json
 public/assets/aistudio/
 *.log.txt
 
+
+# Dependências do teste de regras (package.json)
+node_modules/
