@@ -34,5 +34,11 @@ class SefazWebViewNavigationTest {
     fun `navegador externo so abre portal oficial`() {
         assertNull(SefazPortals.sanitizeSefazUrl("https://www.google.com/search?q=nfce"))
         assertTrue(SefazPortals.sanitizeSefazUrl("https://www.sefaz.rs.gov.br/NFCE/NFCE-COM.aspx") != null)
+        // Destinos reais dos redirecionamentos dos portais (testados em 03/12/2026)
+        assertTrue(SefazPortals.sanitizeSefazUrl("https://nfce.sefaz.pe.gov.br:444/nfce-web/consultarNFCe") != null)
+        assertNull(SefazPortals.sanitizeSefazUrl("https://nfce.sefaz.pe.gov.br:8443/nfce-web/consultarNFCe"))
+        assertTrue(SefazPortals.isOfficialPortalPageUrl("https://nfce.sefaz.pe.gov.br:444/nfce-web/consultarNFCe"))
+        assertTrue(SefazPortals.isOfficialPortalPageUrl("https://sso.acesso.gov.br/authorize?client_id=p-dfe-portal.svrs.rs.gov.br"))
+        assertTrue(SefazPortals.isOfficialPortalPageUrl("https://app.sefa.pa.gov.br/consulta-nfce/#/consulta"))
     }
 }

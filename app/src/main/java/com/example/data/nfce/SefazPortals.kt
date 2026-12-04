@@ -107,7 +107,8 @@ object SefazPortals {
         val scheme = uri.scheme?.lowercase() ?: return null
         if (scheme != "https" && scheme != "http") return null
         if (!uri.userInfo.isNullOrBlank()) return null
-        if (uri.port != -1 && uri.port != 443 && uri.port != 80) return null
+        // 444: o portal de Pernambuco (nfce.sefaz.pe.gov.br:444) usa essa porta.
+        if (uri.port != -1 && uri.port !in setOf(80, 443, 444)) return null
         val host = uri.host?.lowercase() ?: return null
         if (isPrivateOrLoopbackHost(host)) return null
         val isGovDomain = host.endsWith(".gov.br") || host in knownPortalHosts
