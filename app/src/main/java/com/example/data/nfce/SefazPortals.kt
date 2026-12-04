@@ -15,7 +15,8 @@ object SefazPortals {
 
     // Endereços conferidos em 04/12/2026 (item 4.1 da auditoria). CE e MA só têm a consulta
     // por HTTP (ver httpOnlyPortalHosts). AC fica com o endereço antigo: o HTTPS dele usa o
-    // certificado autoassinado padrão do FortiWeb. O de PA redireciona para app.sefa.pa.gov.br.
+    // certificado autoassinado padrão do FortiWeb. O servidor do PA recusa conexões de algumas redes
+    // (bloqueio do lado da SEFA-PA); em outras, a página abre com o campo da chave.
     // RR e RS consultam pela SVRS, que pede login gov.br.
     val allPortals = listOf(
         RegionalPortal("00", "BR", "Portal Nacional (NF-e / Qualquer UF)", "https://www.nfe.fazenda.gov.br/portal/consultaRecaptcha.aspx?tipoConsulta=resumo&tipoConteudo=7PhJ+gAVw2g="),
@@ -32,7 +33,7 @@ object SefazPortals {
         RegionalPortal("51", "MT", "Mato Grosso (MT)", "https://www.sefaz.mt.gov.br/nfce/consultanfce"),
         RegionalPortal("50", "MS", "Mato Grosso do Sul (MS)", "https://www.dfe.ms.gov.br/nfce/consulta/"),
         RegionalPortal("31", "MG", "Minas Gerais (MG)", "https://portalsped.fazenda.mg.gov.br/portalnfce/"),
-        RegionalPortal("15", "PA", "Pará (PA)", "https://appnfc.sefa.pa.gov.br/portal/view/consultas/nfce/consultanfce.seam"),
+        RegionalPortal("15", "PA", "Pará (PA)", "https://app.sefa.pa.gov.br/consulta-nfce/#/consulta"),
         RegionalPortal("25", "PB", "Paraíba (PB)", "https://www.sefaz.pb.gov.br/nfce"),
         RegionalPortal("41", "PR", "Paraná (PR)", "https://www.fazenda.pr.gov.br/nfce/consulta"),
         RegionalPortal("26", "PE", "Pernambuco (PE)", "https://nfce.sefaz.pe.gov.br:444/nfce-web/consultarNFCe"),
