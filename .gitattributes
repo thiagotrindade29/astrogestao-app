@@ -1,0 +1,5 @@
+# gradlew roda no CI (Linux): precisa de LF mesmo quando clonado no Windows
+gradlew text eol=lf
+*.bat text eol=crlf
+*.jar binary
+*.keystore binary
