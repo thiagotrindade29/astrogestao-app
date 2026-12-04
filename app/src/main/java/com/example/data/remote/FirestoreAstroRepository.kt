@@ -30,6 +30,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.WriteBatch
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -264,7 +266,12 @@ class FirestoreAstroRepository(
         val path = "users/$uid"
         emitAll(
             db.collection("users").document(uid)
-                .snapshots()
+                // A casa nova e o perfil saem no mesmo lote. O cache local mostra o
+                // activeHouseholdId antes do servidor confirmar o lote, e os listeners da casa
+                // abririam com a casa ainda inexistente no servidor (PERMISSION_DENIED). Por
+                // isso o perfil só é repassado depois que o servidor confirma a gravação.
+                .snapshots(MetadataChanges.INCLUDE)
+                .filter { snap -> !snap.metadata.hasPendingWrites() }
                 .map { snap ->
                     if (snap.exists()) {
                         snap.toObject(UserProfileDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
