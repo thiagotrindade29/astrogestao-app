@@ -143,6 +143,24 @@ object SefazPortals {
         return !isPrivateOrLoopbackHost(host)
     }
 
+    /**
+     * Página principal da WebView: só portais oficiais (.gov.br ou hosts do catálogo).
+     * Iframes (reCAPTCHA, hCaptcha) seguem a regra mais ampla de [isAllowedWebViewNavigationUrl],
+     * mas o script de extração só roda quando a página principal passa por aqui.
+     */
+    fun isOfficialPortalPageUrl(rawUrl: String): Boolean {
+        if (!isAllowedWebViewNavigationUrl(rawUrl)) return false
+        val host = runCatching {
+            java.net.URI(
+                rawUrl.trim().let { url ->
+                    val q = url.indexOf('?')
+                    if (q >= 0) url.substring(0, q) else url
+                }
+            ).host
+        }.getOrNull()?.lowercase() ?: return false
+        return host.endsWith(".gov.br") || host in knownPortalHosts
+    }
+
     fun upgradeGovHttpRedirect(rawUrl: String): String? {
         val trimmed = rawUrl.trim()
         if (!trimmed.startsWith("http://", ignoreCase = true)) return null

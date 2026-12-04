@@ -55,7 +55,13 @@ fun handleFirestoreError(
     }
 
     val jsonString = errorInfoJson.toString()
-    Log.e("FirestoreError", "Firestore Error: $jsonString")
+    if (isDebug) {
+        Log.e("FirestoreError", "Firestore Error: $jsonString")
+    } else {
+        // Em release o Logcat não leva UID, e-mail nem caminho do documento.
+        val code = (rootError as? FirebaseFirestoreException)?.code?.name ?: rootError.javaClass.simpleName
+        Log.e("FirestoreError", "Firestore Error: op=${operationType.value} code=$code")
+    }
     return jsonString
 }
 
