@@ -20,7 +20,8 @@ Aplicativo Android em Kotlin e Jetpack Compose para controle de estoque domésti
 
 ## Segurança & Build no GitHub Actions
 
-- `app/google-services.json` é ignorado no Git (`.gitignore`); use `app/google-services.example.json` apenas como referência estrutural sem credenciais.
+- Para compilar localmente, use o Gradle Wrapper do repositório (`./gradlew :app:assembleDebug`, ou `gradlew.bat` no Windows), com JDK 21 e Android SDK 36. Não é preciso instalar o Gradle.
+- `app/google-services.json` é ignorado no Git (`.gitignore`); use `app/google-services.example.json` apenas como referência estrutural sem credenciais (o arquivo real vem do Console do Firebase).
 - Para compilar o APK no GitHub Actions, adicione o secret `GOOGLE_SERVICES_JSON_BASE64` (conteúdo do `app/google-services.json` em Base64) em **Settings > Secrets and variables > Actions**.
 - Assinatura de release: os secrets `ANDROID_KEYSTORE_BASE64` (keystore em Base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` e `ANDROID_KEY_PASSWORD` são obrigatórios para publicar uma tag `v*`. Sem eles o workflow falha, porque um APK assinado com outra chave não atualiza o app já instalado. O workflow também confere a impressão digital SHA-256 do certificado (`03d3561c…6a3e`). Para assinar localmente, defina `ANDROID_KEYSTORE_PATH` e as mesmas variáveis de senha antes de rodar `assembleRelease`.
 - Nunca versione a keystore (`*.jks`, `*.keystore`) nem as senhas. Perder a keystore impede publicar atualizações assinadas com a mesma chave.
