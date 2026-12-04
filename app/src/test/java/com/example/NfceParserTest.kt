@@ -143,6 +143,36 @@ class NfceParserTest {
     }
 
     @Test
+    fun `parseOcrReceiptText stops at the receipt footer even with OCR typos`() {
+        val ocrText = """
+            SDB COMERCIO DE ALIMENTOS LTDA
+            001 7896000000000 GRANULADO TRELELE 406 CHOCOLATE   3,49
+            002 STILEKA POTE SLINE NEON 1906   15,49
+            QTD. TOTAL DE ITENS 2
+            VALOR TOTAL R$ 18,98
+            FORMA DE PAGANENTO   61,72
+            18,16-Federal: 48,79% RS 8,86 - Estadual: 51.21%   9,30
+        """.trimIndent()
+
+        val result = NfceParser.parseOcrReceiptText(ocrText)
+        assertEquals(listOf("GRANULADO TRELELE 406 CHOCOLATE", "STILEKA POTE SLINE NEON 1906"), result.items.map { it.name })
+    }
+
+    @Test
+    fun `parseOcrReceiptText skips OCR-mangled payment and tax lines`() {
+        // Sem a linha de total, o rodapé ainda é reconhecido pelas palavras da linha.
+        val ocrText = """
+            SDB COMERCIO DE ALIMENTOS LTDA
+            001 STILEKA POTE SLINE NEON 1906   15,49
+            FORMA DE PAGANENTO   61,72
+            18,16-Federal: 48,79% RS 8,86 - Estadual: 51.21%   9,30
+        """.trimIndent()
+
+        val result = NfceParser.parseOcrReceiptText(ocrText)
+        assertEquals(listOf("STILEKA POTE SLINE NEON 1906"), result.items.map { it.name })
+    }
+
+    @Test
     fun `resolvePortalUrl separates SC NFC-e model 65 from NF-e model 55`() {
         val scPortal = SefazPortals.allPortals.first { it.ufCode == "42" }
         val scNfce65Key = "42261144907858000100651040000489121436426346"
