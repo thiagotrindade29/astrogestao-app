@@ -41,6 +41,14 @@ service cloud.firestore {
              request.auth.uid in get(/databases/$(database)/documents/households/$(householdId)).data.memberUids;
     }
 
+    // Estado da casa depois do lote atual. Na criação de uma casa nova, a casa, o convite,
+    // o membro e as categorias vão no mesmo lote; get()/exists() ainda não veriam a casa.
+    // Fora desse caso o resultado é igual ao de isHouseholdMember.
+    function isHouseholdMemberAfter(householdId) {
+      return existsAfter(/databases/$(database)/documents/households/$(householdId)) &&
+             request.auth.uid in getAfter(/databases/$(database)/documents/households/$(householdId)).data.memberUids;
+    }
+
     function isCurrentHouseholdOwner(householdId) {
       return householdId is string &&
              exists(/databases/$(database)/documents/households/$(householdId)) &&
@@ -200,8 +208,8 @@ service cloud.firestore {
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidHouseholdInvite(incoming()) &&
-                       exists(/databases/$(database)/documents/households/$(incoming().householdId)) &&
-                       get(/databases/$(database)/documents/households/$(incoming().householdId)).data.ownerUid == request.auth.uid;
+                       existsAfter(/databases/$(database)/documents/households/$(incoming().householdId)) &&
+                       getAfter(/databases/$(database)/documents/households/$(incoming().householdId)).data.ownerUid == request.auth.uid;
 
       allow update: if isSignedIn() &&
                        isValidInviteCode(inviteCode) &&
@@ -299,7 +307,7 @@ service cloud.firestore {
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidHouseholdMember(incoming()) &&
-                         isHouseholdMember(householdId);
+                         isHouseholdMemberAfter(householdId);
 
         allow update: if isSignedIn() &&
                          isValidId(householdId) &&
@@ -337,7 +345,7 @@ service cloud.firestore {
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidCategory(incoming()) &&
-                         isHouseholdMember(householdId);
+                         isHouseholdMemberAfter(householdId);
 
         allow update: if isSignedIn() &&
                          isValidId(householdId) &&

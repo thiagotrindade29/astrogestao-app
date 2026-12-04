@@ -756,6 +756,103 @@ test("Account deletion: owner hands the household to the oldest remaining member
   await assertFails(charlieDb.collection("householdInvites").doc(NEW_CODE).delete());
 });
 
+test("Household creation: house, invite, member, categories and profile commit in one batch", async () => {
+  await seedAliceHouseholdWithData();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const NEW_HH = "hh_charlie_new_001";
+  const NEW_CODE = "CHARL1E9";
+  const ts = pastDate(500);
+
+  // Mirrors createHouseholdInternal for a first login (profile does not exist yet)
+  const createBatch = (db, hhId, code) => {
+    const batch = db.batch();
+    const hhRef = db.collection("households").doc(hhId);
+    batch.set(hhRef, {
+      ownerUid: CHARLIE_UID,
+      name: "Casa do Charlie",
+      inviteCode: code,
+      memberUids: [CHARLIE_UID],
+      nextProductSeq: 1,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    batch.set(db.collection("householdInvites").doc(code), {
+      householdId: hhId,
+      householdName: "Casa do Charlie",
+      ownerUid: CHARLIE_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    batch.set(hhRef.collection("members").doc(CHARLIE_UID), {
+      householdId: hhId,
+      memberUids: [CHARLIE_UID],
+      uid: CHARLIE_UID,
+      localId: 5001,
+      name: "Charlie",
+      email: "charlie@example.com",
+      role: "Administrador",
+      createdAtMillis: 1700000000000,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    batch.set(hhRef.collection("categories").doc("5002"), {
+      householdId: hhId,
+      memberUids: [CHARLIE_UID],
+      localId: 5002,
+      name: "Despensa",
+      colorHex: 0xff5b3df5,
+      sectorNote: "Armários secos e grãos",
+      singleConsumption: false,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    batch.set(db.collection("users").doc(CHARLIE_UID), {
+      uid: CHARLIE_UID,
+      displayName: "Charlie",
+      email: "charlie@example.com",
+      activeHouseholdId: hhId,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    return batch.commit();
+  };
+
+  await assertSucceeds(createBatch(charlieDb, NEW_HH, NEW_CODE));
+  await assertSucceeds(
+    charlieDb.collection("households").doc(NEW_HH).collection("categories").doc("5002").get()
+  );
+
+  // A stranger still cannot register as member of Alice's household, even in a batch
+  const intrude = charlieDb.batch();
+  intrude.set(
+    charlieDb.collection("households").doc(HOUSEHOLD_ID).collection("members").doc(CHARLIE_UID),
+    {
+      householdId: HOUSEHOLD_ID,
+      memberUids: [ALICE_UID, CHARLIE_UID],
+      uid: CHARLIE_UID,
+      localId: 5003,
+      name: "Charlie",
+      email: "charlie@example.com",
+      role: "Morador",
+      createdAtMillis: 1700000000000,
+      createdAt: ts,
+      updatedAt: ts,
+    }
+  );
+  await assertFails(intrude.commit());
+
+  // Nor create an invite pointing at Alice's household
+  await assertFails(
+    charlieDb.collection("householdInvites").doc("FAKEC0DE").set({
+      householdId: HOUSEHOLD_ID,
+      householdName: "Casa da Alice",
+      ownerUid: CHARLIE_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+});
+
 test("Stock: concurrent increments from two members are both kept", async () => {
   await seedAliceHouseholdWithData();
   await seedUserProfile(BOB_UID, "Bob");
