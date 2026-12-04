@@ -13,6 +13,10 @@ data class RegionalPortal(
  */
 object SefazPortals {
 
+    // Endereços conferidos em 04/12/2026 (item 4.1 da auditoria). CE e MA só têm a consulta
+    // por HTTP (ver httpOnlyPortalHosts). AC fica com o endereço antigo: o HTTPS dele usa o
+    // certificado autoassinado padrão do FortiWeb. O de PA redireciona para app.sefa.pa.gov.br.
+    // RR e RS consultam pela SVRS, que pede login gov.br.
     val allPortals = listOf(
         RegionalPortal("00", "BR", "Portal Nacional (NF-e / Qualquer UF)", "https://www.nfe.fazenda.gov.br/portal/consultaRecaptcha.aspx?tipoConsulta=resumo&tipoConteudo=7PhJ+gAVw2g="),
         RegionalPortal("12", "AC", "Acre (AC)", "https://www.sefaznet.ac.gov.br/nfce/consulta"),
@@ -20,32 +24,46 @@ object SefazPortals {
         RegionalPortal("16", "AP", "Amapá (AP)", "https://www.sefaz.ap.gov.br/sate/seg/SEGf_AcessarFuncao.jsp?cdFuncao=FIS_1261"),
         RegionalPortal("13", "AM", "Amazonas (AM)", "https://sistemas.sefaz.am.gov.br/nfceweb/formConsulta.do"),
         RegionalPortal("29", "BA", "Bahia (BA)", "https://nfe.sefaz.ba.gov.br/servicos/nfce/Modulos/Geral/NFCEC_consulta_chave_acesso.aspx"),
-        RegionalPortal("23", "CE", "Ceará (CE)", "https://nfce.sefaz.ce.gov.br/pages/ShowNFCe.html"),
-        RegionalPortal("53", "DF", "Distrito Federal (DF)", "https://www.fazenda.df.gov.br/nfce/consulta"),
-        RegionalPortal("32", "ES", "Espírito Santo (ES)", "https://app.sefaz.es.gov.br/ConsultaNFCe"),
-        RegionalPortal("52", "GO", "Goiás (GO)", "https://nfeweb.sefaz.go.gov.br/nfeweb/sites/nfce/danfeNFCe"),
-        RegionalPortal("21", "MA", "Maranhão (MA)", "https://www.nfce.sefaz.ma.gov.br/portal/consultarNFCe.jsp"),
+        RegionalPortal("23", "CE", "Ceará (CE)", "http://nfce.sefaz.ce.gov.br/pages/consultaNota.jsf"),
+        RegionalPortal("53", "DF", "Distrito Federal (DF)", "https://ww1.receita.fazenda.df.gov.br/documentosfiscais/consultar"),
+        RegionalPortal("32", "ES", "Espírito Santo (ES)", "https://app.sefaz.es.gov.br/ConsultaNFCe/"),
+        RegionalPortal("52", "GO", "Goiás (GO)", "https://nfeweb.sefaz.go.gov.br/nfeweb/sites/nfe/consulta-completa"),
+        RegionalPortal("21", "MA", "Maranhão (MA)", "http://www.nfce.sefaz.ma.gov.br/portal/consultarNFCe.jsp"),
         RegionalPortal("51", "MT", "Mato Grosso (MT)", "https://www.sefaz.mt.gov.br/nfce/consultanfce"),
-        RegionalPortal("50", "MS", "Mato Grosso do Sul (MS)", "https://www.dfe.ms.gov.br/nfce/consulta"),
-        RegionalPortal("31", "MG", "Minas Gerais (MG)", "https://portalsped.fazenda.mg.gov.br/portalnfce"),
+        RegionalPortal("50", "MS", "Mato Grosso do Sul (MS)", "https://www.dfe.ms.gov.br/nfce/consulta/"),
+        RegionalPortal("31", "MG", "Minas Gerais (MG)", "https://portalsped.fazenda.mg.gov.br/portalnfce/"),
         RegionalPortal("15", "PA", "Pará (PA)", "https://appnfc.sefa.pa.gov.br/portal/view/consultas/nfce/consultanfce.seam"),
-        RegionalPortal("25", "PB", "Paraíba (PB)", "https://www.receita.pb.gov.br/nfce"),
+        RegionalPortal("25", "PB", "Paraíba (PB)", "https://www.sefaz.pb.gov.br/nfce"),
         RegionalPortal("41", "PR", "Paraná (PR)", "https://www.fazenda.pr.gov.br/nfce/consulta"),
-        RegionalPortal("26", "PE", "Pernambuco (PE)", "https://nfce.sefaz.pe.gov.br/nfce-web/consultarNFCe"),
+        RegionalPortal("26", "PE", "Pernambuco (PE)", "https://nfce.sefaz.pe.gov.br:444/nfce-web/consultarNFCe"),
         RegionalPortal("22", "PI", "Piauí (PI)", "https://www.sefaz.pi.gov.br/nfce"),
-        RegionalPortal("33", "RJ", "Rio de Janeiro (RJ)", "https://www4.fazenda.rj.gov.br/consultaNFCe/QRCode"),
-        RegionalPortal("24", "RN", "Rio Grande do Norte (RN)", "https://nfce.set.rn.gov.br/consultarNFCe.aspx"),
+        RegionalPortal("33", "RJ", "Rio de Janeiro (RJ)", "https://consultadfe.fazenda.rj.gov.br/consultaNFCe/QRCode"),
+        RegionalPortal("24", "RN", "Rio Grande do Norte (RN)", "https://nfce.sefaz.rn.gov.br/portalDFE/NFCe/ConsultaNFCe.aspx"),
         RegionalPortal("43", "RS", "Rio Grande do Sul (RS)", "https://www.sefaz.rs.gov.br/NFCE/NFCE-COM.aspx"),
-        RegionalPortal("11", "RO", "Rondônia (RO)", "https://www.nfce.sefin.ro.gov.br/"),
-        RegionalPortal("14", "RR", "Roraima (RR)", "https://www.sefaz.rr.gov.br/nfce"),
+        RegionalPortal("11", "RO", "Rondônia (RO)", "https://www.nfce.sefin.ro.gov.br/home.jsp"),
+        RegionalPortal("14", "RR", "Roraima (RR, pede login gov.br)", "https://dfe-portal.svrs.rs.gov.br/NFCE/Consulta"),
         RegionalPortal("42", "SC", "Santa Catarina (SC)", "https://sat.sef.sc.gov.br/tax.NET/Sat.DFe.NFCe.Web/Consultas/ConsultaPublicaNFCe.aspx"),
         RegionalPortal("35", "SP", "São Paulo (SP)", "https://www.nfce.fazenda.sp.gov.br/NFCeConsultaPublica/Paginas/ConsultaPublica.aspx"),
-        RegionalPortal("28", "SE", "Sergipe (SE)", "https://www.nfce.sefaz.se.gov.br/portal/portalNoticias.jsp"),
-        RegionalPortal("17", "TO", "Tocantins (TO)", "https://www.sefaz.to.gov.br/nfce/consulta.jsf")
+        RegionalPortal("28", "SE", "Sergipe (SE)", "https://nfce.sefaz.se.gov.br/portal/portalNoticias.jsp"),
+        RegionalPortal("17", "TO", "Tocantins (TO)", "https://www.sefaz.to.gov.br/nfce")
     )
 
     private const val SC_NFE_MODEL_55_URL =
         "https://sat.sef.sc.gov.br/tax.NET/Sat.NFe.Web/Consultas/ConsultaPublicaNFe.aspx?amb=PROD"
+
+    /**
+     * Portais cuja consulta só funciona por HTTP (conferido em 04/12/2026): no CE o HTTPS
+     * exige certificado de cliente; no MA o HTTPS responde com outro site. Os QR Codes
+     * oficiais desses estados também usam http://. Só estes hosts escapam da regra de HTTPS,
+     * e o network_security_config.xml libera texto claro apenas para eles.
+     */
+    private val httpOnlyPortalHosts = setOf(
+        "nfce.sefaz.ce.gov.br",
+        "www.nfce.sefaz.ma.gov.br"
+    )
+
+    private fun isHttpOnlyPortal(host: String, port: Int): Boolean =
+        host in httpOnlyPortalHosts && (port == -1 || port == 80)
 
     private val knownPortalHosts: Set<String> by lazy {
         allPortals.mapNotNull { portal ->
@@ -113,6 +131,9 @@ object SefazPortals {
         if (isPrivateOrLoopbackHost(host)) return null
         val isGovDomain = host.endsWith(".gov.br") || host in knownPortalHosts
         if (!isGovDomain) return null
+        if (isHttpOnlyPortal(host, uri.port)) {
+            return normalized.replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "http://")
+        }
         return if (scheme == "http") {
             normalized.replaceFirst(Regex("^http://", RegexOption.IGNORE_CASE), "https://")
         } else {
@@ -138,9 +159,10 @@ object SefazPortals {
             trimmed
         }
         val uri = runCatching { java.net.URI(safeForUri) }.getOrNull() ?: return false
-        if (uri.scheme?.lowercase() != "https") return false
+        val scheme = uri.scheme?.lowercase()
         if (!uri.userInfo.isNullOrBlank()) return false
         val host = uri.host?.lowercase() ?: return false
+        if (scheme != "https" && !(scheme == "http" && isHttpOnlyPortal(host, uri.port))) return false
         return !isPrivateOrLoopbackHost(host)
     }
 

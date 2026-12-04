@@ -41,4 +41,30 @@ class SefazWebViewNavigationTest {
         assertTrue(SefazPortals.isOfficialPortalPageUrl("https://sso.acesso.gov.br/authorize?client_id=p-dfe-portal.svrs.rs.gov.br"))
         assertTrue(SefazPortals.isOfficialPortalPageUrl("https://app.sefa.pa.gov.br/consulta-nfce/#/consulta"))
     }
+
+    @Test
+    fun `so os portais do CE e do MA podem usar HTTP`() {
+        val ce = "http://nfce.sefaz.ce.gov.br/pages/ShowNFCe.html?p=23261144907800000000650010000000011000000016|2|1|1|ABC"
+        val ma = "http://www.nfce.sefaz.ma.gov.br/portal/consultarNFCe.jsp?p=21261144907800000000650010000000011000000016|2|1|1|ABC"
+        assertTrue(SefazPortals.sanitizeSefazUrl(ce)!!.startsWith("http://nfce.sefaz.ce.gov.br/"))
+        assertTrue(SefazPortals.sanitizeSefazUrl(ma)!!.startsWith("http://www.nfce.sefaz.ma.gov.br/"))
+        // HTTPS nesses hosts não funciona, então vira HTTP
+        assertTrue(SefazPortals.sanitizeSefazUrl("https://nfce.sefaz.ce.gov.br/pages/consultaNota.jsf")!!.startsWith("http://"))
+        assertTrue(SefazPortals.isOfficialPortalPageUrl(ce))
+        assertTrue(SefazPortals.isOfficialPortalPageUrl(ma))
+        // Outros hosts, subdomínios e portas continuam só em HTTPS
+        assertFalse(SefazPortals.isAllowedWebViewNavigationUrl("http://sefaz.ce.gov.br/nfce"))
+        assertFalse(SefazPortals.isAllowedWebViewNavigationUrl("http://x.nfce.sefaz.ce.gov.br/nfce"))
+        assertFalse(SefazPortals.isAllowedWebViewNavigationUrl("http://nfce.sefaz.ma.gov.br/portal/consultarNFCe.jsp"))
+        assertFalse(SefazPortals.isAllowedWebViewNavigationUrl("http://nfce.sefaz.ce.gov.br:8080/pages/consultaNota.jsf"))
+        assertTrue(SefazPortals.sanitizeSefazUrl("http://www.fazenda.pr.gov.br/nfce/consulta")!!.startsWith("https://"))
+    }
+
+    @Test
+    fun `catalogo usa HTTPS fora do CE e do MA`() {
+        SefazPortals.allPortals.forEach { portal ->
+            val expected = if (portal.ufSigla == "CE" || portal.ufSigla == "MA") "http://" else "https://"
+            assertTrue(portal.ufSigla, portal.url.startsWith(expected))
+        }
+    }
 }
