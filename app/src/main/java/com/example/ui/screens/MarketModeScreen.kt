@@ -125,7 +125,8 @@ fun MarketModeScreen(
                 showScanner = false
                 onBarcodeScanned(code)
             },
-            onDismiss = { showScanner = false }
+            onDismiss = { showScanner = false },
+            productBarcodesOnly = true
         )
     }
 

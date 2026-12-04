@@ -109,6 +109,7 @@ fun NfceImportScreen(
     onWebViewExtracted: (rawJson: String, isAutoScan: Boolean) -> Unit,
     onToggleItem: (Int) -> Unit,
     onSelectItemCategory: (Int, Long) -> Unit,
+    onLinkItemProduct: (Int, Long?) -> Unit,
     onConfirmImport: () -> Unit,
     onDiscardImport: () -> Unit,
     modifier: Modifier = Modifier
@@ -679,6 +680,7 @@ fun NfceImportScreen(
                 selectedCount = selectedCount,
                 onToggleItem = onToggleItem,
                 onSelectItemCategory = onSelectItemCategory,
+                onLinkItemProduct = onLinkItemProduct,
                 onConfirmImport = {
                     dismissKeyboard()
                     onConfirmImport()

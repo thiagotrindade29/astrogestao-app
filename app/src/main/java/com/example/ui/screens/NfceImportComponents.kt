@@ -732,12 +732,87 @@ internal fun NfcePortalWebViewDialog(
     }
 }
 
+/**
+ * Escolhe no estoque o produto que corresponde a um item da nota. Na importação o código
+ * da nota vira um alias desse produto, e a próxima nota do mesmo mercado casa sozinha.
+ */
+@Composable
+private fun NfceLinkProductDialog(
+    itemName: String,
+    uiState: AstroUiState,
+    onPick: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(query, uiState.products, uiState.aliases) {
+        uiState.products
+            .filter { product ->
+                ProductMatcher.matchesSearch(
+                    product,
+                    uiState.aliases.filter { it.productId == product.id },
+                    query
+                )
+            }
+            .sortedBy { ProductMatcher.normalizeProductName(it.name) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Qual produto é este?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = itemName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    label = { Text("Buscar no estoque") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("nfce_link_search")
+                )
+                if (filtered.isEmpty()) {
+                    Text(
+                        text = "Nenhum produto encontrado.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                    items(filtered, key = { it.id }) { product ->
+                        TextButton(
+                            onClick = { onPick(product.id) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "${product.uniqueCode}  ${product.name}",
+                                modifier = Modifier.fillMaxWidth(),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+}
+
 internal fun LazyListScope.nfceParsedItemsSection(
     uiState: AstroUiState,
     nfceState: NfceImportState,
     selectedCount: Int,
     onToggleItem: (Int) -> Unit,
     onSelectItemCategory: (Int, Long) -> Unit,
+    onLinkItemProduct: (Int, Long?) -> Unit,
     onConfirmImport: () -> Unit,
     onDiscardImport: () -> Unit
 ) {
@@ -829,12 +904,25 @@ internal fun LazyListScope.nfceParsedItemsSection(
 
     itemsIndexed(nfceState.parsedItems) { index, item ->
         val extended = AstroTheme.extended
-        val existingMatch = ProductMatcher.findCanonicalMatch(
+        val linkedProduct = item.linkedProductId?.let { id -> uiState.products.firstOrNull { it.id == id } }
+        val existingMatch = linkedProduct ?: ProductMatcher.findCanonicalMatch(
             products = uiState.products,
             aliases = uiState.aliases,
             code = item.code,
             name = item.name
         )
+        var showLinkPicker by remember { mutableStateOf(false) }
+        if (showLinkPicker) {
+            NfceLinkProductDialog(
+                itemName = item.name,
+                uiState = uiState,
+                onPick = { productId ->
+                    showLinkPicker = false
+                    onLinkItemProduct(index, productId)
+                },
+                onDismiss = { showLinkPicker = false }
+            )
+        }
 
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -871,13 +959,29 @@ internal fun LazyListScope.nfceParsedItemsSection(
                         )
                         Text(
                             text = if (existingMatch != null) {
-                                "Somará ao item ${existingMatch.uniqueCode} (atual: ${formatQty(existingMatch.quantity)} ${existingMatch.unit})"
+                                "Somará ao item ${existingMatch.uniqueCode} ${existingMatch.name} (atual: ${formatQty(existingMatch.quantity)} ${existingMatch.unit})"
                             } else {
                                 "Novo item no estoque"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (existingMatch != null) extended.info else extended.positive
                         )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    if (linkedProduct != null) {
+                        TextButton(onClick = { onLinkItemProduct(index, null) }) {
+                            Text("Desfazer vínculo")
+                        }
+                    }
+                    TextButton(
+                        onClick = { showLinkPicker = true },
+                        enabled = uiState.products.isNotEmpty()
+                    ) {
+                        Text(if (existingMatch == null) "Já tenho este produto" else "Trocar produto")
                     }
                 }
 

@@ -811,6 +811,7 @@ private fun AuthenticatedAstroContent(
                                 },
                                 onToggleItem = viewModel::toggleParsedItem,
                                 onSelectItemCategory = viewModel::updateParsedItemCategory,
+                                onLinkItemProduct = viewModel::linkParsedItemProduct,
                                 onConfirmImport = {
                                     viewModel.confirmNfceImport {
                                         navController.popBackStack()

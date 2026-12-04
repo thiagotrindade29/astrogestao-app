@@ -16,7 +16,9 @@ data class ParsedNfceItem(
     val quantity: Double = 1.0,
     val unitPrice: Double = 0.0,
     val selected: Boolean = true,
-    val categoryId: Long? = null
+    val categoryId: Long? = null,
+    // Produto do estoque escolhido à mão na prévia. Vale mais que o casamento automático.
+    val linkedProductId: Long? = null
 ) {
     val totalPrice: Double
         get() = quantity * unitPrice
