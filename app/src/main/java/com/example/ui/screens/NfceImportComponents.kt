@@ -957,14 +957,21 @@ internal fun LazyListScope.nfceParsedItemsSection(
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        val isSuggestion = item.linkSuggested && linkedProduct != null
                         Text(
-                            text = if (existingMatch != null) {
-                                "Somará ao item ${existingMatch.uniqueCode} ${existingMatch.name} (atual: ${formatQty(existingMatch.quantity)} ${existingMatch.unit})"
-                            } else {
-                                "Novo item no estoque"
+                            text = when {
+                                isSuggestion && existingMatch != null ->
+                                    "Sugestão: ${existingMatch.uniqueCode} ${existingMatch.name}. Confira antes de importar"
+                                existingMatch != null ->
+                                    "Somará ao item ${existingMatch.uniqueCode} ${existingMatch.name} (atual: ${formatQty(existingMatch.quantity)} ${existingMatch.unit})"
+                                else -> "Novo item no estoque"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (existingMatch != null) extended.info else extended.positive
+                            color = when {
+                                isSuggestion -> extended.warning
+                                existingMatch != null -> extended.info
+                                else -> extended.positive
+                            }
                         )
                     }
                 }
@@ -974,7 +981,7 @@ internal fun LazyListScope.nfceParsedItemsSection(
                 ) {
                     if (linkedProduct != null) {
                         TextButton(onClick = { onLinkItemProduct(index, null) }) {
-                            Text("Desfazer vínculo")
+                            Text(if (item.linkSuggested) "Não é este" else "Desfazer vínculo")
                         }
                     }
                     TextButton(
