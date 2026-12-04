@@ -466,22 +466,24 @@ class FirestoreAstroRepository(
         val userRef = db.collection("users").document(uid)
         val memberRef = householdRef.collection("members").document(uid)
 
-        // 1. Cria a casa primeiro para que exists()/get() nas regras do Firestore
-        // aprovem o convite, o membro administrador e as categorias na sequência.
-        householdRef.set(
-            nonNullMap(
-                "ownerUid" to uid,
-                "name" to householdName.take(80),
-                "inviteCode" to inviteCode,
-                "memberUids" to listOf(uid),
-                "nextProductSeq" to 1L,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
-
-        // 2. Cria convite, membro administrador e categorias padrão
+        // Tudo num lote só (13 gravações): se a conexão cair, nada fica pela metade e não
+        // sobra casa órfã. As regras usam getAfter() para enxergar a casa criada no mesmo lote.
         val ops = mutableListOf<(WriteBatch) -> Unit>()
+
+        ops.add { batch ->
+            batch.set(
+                householdRef,
+                nonNullMap(
+                    "ownerUid" to uid,
+                    "name" to householdName.take(80),
+                    "inviteCode" to inviteCode,
+                    "memberUids" to listOf(uid),
+                    "nextProductSeq" to 1L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }
 
         ops.add { batch ->
             batch.set(
@@ -535,31 +537,35 @@ class FirestoreAstroRepository(
             }
         }
 
-        commitChunkedOps(ops)
-
-        // 3. Atualiza/cria o perfil do usuário por último para que observeUserProfile
-        // dispare observeHousehold somente após a casa existir no servidor.
-        if (userAlreadyExists) {
-            userRef.update(
-                nonNullMap(
-                    "displayName" to displayName.take(100),
-                    "email" to email.take(160),
-                    "activeHouseholdId" to householdId,
-                    "updatedAt" to FieldValue.serverTimestamp()
+        // O perfil entra no mesmo lote: a casa ativa só muda se a casa nova existir.
+        ops.add { batch ->
+            if (userAlreadyExists) {
+                batch.update(
+                    userRef,
+                    nonNullMap(
+                        "displayName" to displayName.take(100),
+                        "email" to email.take(160),
+                        "activeHouseholdId" to householdId,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            ).await()
-        } else {
-            userRef.set(
-                nonNullMap(
-                    "uid" to uid,
-                    "displayName" to displayName.take(100),
-                    "email" to email.take(160),
-                    "activeHouseholdId" to householdId,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
+            } else {
+                batch.set(
+                    userRef,
+                    nonNullMap(
+                        "uid" to uid,
+                        "displayName" to displayName.take(100),
+                        "email" to email.take(160),
+                        "activeHouseholdId" to householdId,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            ).await()
+            }
         }
+
+        check(ops.size <= 400) { "Criação de casa precisa caber num único lote." }
+        commitChunkedOps(ops)
 
         return householdId
     }
