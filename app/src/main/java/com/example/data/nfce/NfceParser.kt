@@ -56,6 +56,10 @@ object NfceParser {
                 message = "Esse link não é de uma nota fiscal oficial. Confira os 44 números do cupom ou tire uma foto da nota."
             )
 
+        // Quando a consulta cai no WebView, ele abre o endereço original e segue os
+        // redirecionamentos com os próprios cookies. O destino final visto aqui pode ter um
+        // token preso à sessão do OkHttp: em SC, abrir esse token em outra sessão leva para
+        // "Endereço web inválido" (UrlTampering.aspx), e a tela fica em branco no app.
         return try {
             var currentUrl = safeInitialUrl
             var redirectCount = 0
@@ -115,7 +119,7 @@ object NfceParser {
                     accessKey = key,
                     detectedUfSigla = detectedPortal.ufSigla,
                     requiresWebPortal = true,
-                    portalUrl = currentUrl,
+                    portalUrl = safeInitialUrl,
                     message = "O site da nota (${detectedPortal.ufSigla}) pediu confirmação na tela. Aguarde a página abrir abaixo."
                 )
             }
@@ -144,7 +148,7 @@ object NfceParser {
                 accessKey = key,
                 detectedUfSigla = detectedPortal.ufSigla,
                 requiresWebPortal = true,
-                portalUrl = currentUrl,
+                portalUrl = safeInitialUrl,
                 message = if (hasCaptcha) {
                     "O site da nota (${detectedPortal.ufSigla}) pediu uma verificação rápida. Confirme na tela que buscamos os produtos para você."
                 } else {
